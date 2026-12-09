@@ -1,0 +1,33 @@
+[project]
+name = "{{ workspace_name }}"
+version = "0.1.0"
+description = "Data platform monorepo managed by dpf"
+requires-python = ">={{ python_version }}"
+dependencies = [
+    "duckdb>=1.3.2,<2.0",
+{% for dep in shared_dependencies %}
+    "{{ dep }}",
+{% endfor %}
+{% for pkg in member_packages %}
+    "{{ pkg }}",
+{% endfor %}
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.8.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["products/*/*"]
+{% if member_packages %}
+
+[tool.uv.sources]
+{% for pkg in member_packages %}
+{{ pkg }} = { workspace = true }
+{% endfor %}
+{% endif %}

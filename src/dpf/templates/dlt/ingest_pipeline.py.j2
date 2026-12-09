@@ -1,0 +1,53 @@
+from __future__ import annotations
+
+{% if source_type == "verified" %}
+import importlib
+{% endif %}
+import os
+import sys
+from pathlib import Path
+
+import dlt
+
+PRODUCT_ROOT = Path(__file__).resolve().parent.parent
+if str(PRODUCT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PRODUCT_ROOT))
+{% if source_type == "custom" %}
+
+from ingest.source import build_resources  # noqa: E402
+{% else %}
+
+
+def build_resources():
+    """Load dlt verified source '{{ source_name }}' for configured resources."""
+    module = importlib.import_module("{{ source_name }}")
+    factory = getattr(module, "{{ source_name }}_source", None) or getattr(module, "source")
+    return factory().with_resources(*{{ resources | tojson }})
+{% endif %}
+
+DEFAULT_DB_PATH = PRODUCT_ROOT / "local_data" / "warehouse.duckdb"
+DATASET_NAME = "{{ dataset_name }}"
+
+
+def run_ingest() -> None:
+    env = os.environ.get("DPF_ENV", "local")
+    if env == "local":
+        db_path = Path(os.environ.get("DPF_LOCAL_DUCKDB_PATH", str(DEFAULT_DB_PATH)))
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        destination = dlt.destinations.duckdb(str(db_path))
+    else:
+        destination = os.environ.get("DPF_PROD_ENGINE", "{{ prod_engine }}")
+
+    pipeline = dlt.pipeline(
+        pipeline_name="{{ pipeline_name }}",
+        destination=destination,
+        dataset_name=DATASET_NAME,
+        pipelines_dir=str(PRODUCT_ROOT / ".dlt" / "pipelines"),
+    )
+    info = pipeline.run(build_resources())
+    info.raise_on_failed_jobs()
+    print(f"[{{ qualified_id }}] ingest complete -> {DATASET_NAME} ({env})")
+
+
+if __name__ == "__main__":
+    run_ingest()

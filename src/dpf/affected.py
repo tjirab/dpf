@@ -1,0 +1,45 @@
+"""Affected-product detection for monorepo PR CI."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+from dpf.models import discover_products
+
+_GLOBAL_TRIGGER_FILES = {"platform.yaml", "pyproject.toml", "uv.lock"}
+
+
+def _git_changed_files(root: Path, base_ref: str) -> list[str]:
+    for diff_args in (
+        ["git", "-C", str(root), "diff", "--name-only", f"{base_ref}...HEAD"],
+        ["git", "-C", str(root), "diff", "--name-only", "HEAD"],
+    ):
+        proc = subprocess.run(diff_args, capture_output=True, text=True)
+        if proc.returncode == 0:
+            return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    return []
+
+
+def compute_affected_products(
+    root: Path,
+    *,
+    changed_files: list[str] | None = None,
+    base_ref: str = "origin/main",
+) -> list[str]:
+    """Return sorted '<domain>/<name>' IDs impacted by changed files."""
+    products = discover_products(root)
+    all_ids = sorted(p.manifest.qualified_id for p in products)
+    files = changed_files if changed_files is not None else _git_changed_files(root, base_ref)
+
+    normalized = [Path(f).as_posix().lstrip("./") for f in files]
+    if any(f in _GLOBAL_TRIGGER_FILES for f in normalized):
+        return all_ids
+
+    affected: set[str] = set()
+    for item in products:
+        prefix = f"{item.path.as_posix()}/"
+        if any(f.startswith(prefix) for f in normalized):
+            affected.add(item.manifest.qualified_id)
+
+    return sorted(affected)

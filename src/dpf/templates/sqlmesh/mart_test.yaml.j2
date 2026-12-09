@@ -1,0 +1,10 @@
+test_{{ mart_name }}:
+  model: {{ schema_name }}.{{ mart_name }}
+  inputs:
+    {{ schema_name }}.stg_{{ product_name }}:
+      - id: row_1
+        sample_value: 100
+  outputs:
+    query:
+      - id: row_1
+        sample_value: 100

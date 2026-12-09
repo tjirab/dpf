@@ -1,0 +1,36 @@
+name: Product - {{ qualified_id }}
+
+on:
+{% if schedule %}
+  schedule:
+    - cron: "{{ schedule }}"
+{% endif %}
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "{{ product_path }}/**"
+
+jobs:
+  run-product:
+    runs-on: ubuntu-latest
+    env:
+      DPF_ENV: local
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --frozen
+      - name: Run {{ qualified_id }} pipeline
+        env:
+          DPF_LOCAL_DUCKDB_PATH: ${{ "{{" }} github.workspace {{ "}}" }}/{{ product_path }}/local_data/warehouse.duckdb
+        run: |
+{% if has_ingestion %}
+          uv run python {{ product_path }}/ingest/pipeline.py
+{% endif %}
+{% if has_transformation %}
+          uv run sqlmesh -p {{ product_path }}/transform test
+          uv run sqlmesh -p {{ product_path }}/transform plan --no-prompts --auto-apply
+{% endif %}
+{% if has_export %}
+          uv run python {{ product_path }}/export/pipeline.py
+{% endif %}

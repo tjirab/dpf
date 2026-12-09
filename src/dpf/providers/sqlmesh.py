@@ -1,0 +1,116 @@
+"""Golden Path v1 SQLMesh provider for transformation capability."""
+
+from __future__ import annotations
+
+from dpf.ir import ExposedMart, FileOwnership, FileSpec, ProductIR
+from dpf.models import MartContract, PlatformConfig
+from dpf.templates import render_template
+
+
+def _build_sqlmesh_audits(contract: MartContract) -> list[str]:
+    audits: list[str] = []
+    if len(contract.unique_key) == 1:
+        audits.append(f"unique_values(columns := ({contract.unique_key[0]}))")
+    elif len(contract.unique_key) > 1:
+        cols = ", ".join(contract.unique_key)
+        audits.append(f"unique_combination_of_columns(columns := ({cols}))")
+
+    if contract.not_null:
+        cols = ", ".join(contract.not_null)
+        audits.append(f"not_null(columns := ({cols}))")
+    return audits
+
+
+class SqlmeshTransformationProvider:
+    """Resolves `capabilities.transformation` using SQLMesh and contract glue."""
+
+    name = "sqlmesh"
+
+    def resolve(self, platform: PlatformConfig, product_ir: ProductIR) -> list[FileSpec]:
+        transform = product_ir.manifest.capabilities.transformation
+        if transform is None or transform.provider != self.name:
+            return []
+
+        dp = product_ir.manifest
+        base = product_ir.product_path
+        schema_name = dp.slug
+        prod_engine = platform.defaults.prod_engine
+
+        for dep in ["sqlmesh>=0.140.0", "duckdb>=1.3.2,<2.0"]:
+            if dep not in product_ir.dependencies:
+                product_ir.dependencies.append(dep)
+
+        files: list[FileSpec] = [
+            FileSpec(
+                relative_path=base / "transform" / "config.yaml",
+                content=render_template(
+                    "sqlmesh/config.yaml.j2",
+                    prod_engine=prod_engine,
+                    dialect=transform.dialect,
+                ),
+                ownership=FileOwnership.MANAGED,
+            ),
+            FileSpec(
+                relative_path=base / "transform" / "external_models.yaml",
+                content=render_template(
+                    "sqlmesh/external_models.yaml.j2",
+                    datasets=product_ir.exposed_datasets,
+                ),
+                ownership=FileOwnership.MANAGED,
+            ),
+        ]
+
+        if product_ir.exposed_datasets:
+            raw_ds = product_ir.exposed_datasets[0]
+            stg_path = base / "transform" / "models" / "staging" / f"stg_{dp.metadata.name}.sql"
+            files.append(
+                FileSpec(
+                    relative_path=stg_path,
+                    content=render_template(
+                        "sqlmesh/staging_model.sql.j2",
+                        schema_name=schema_name,
+                        product_name=dp.metadata.name,
+                        raw_schema=raw_ds.schema_name,
+                        primary_table=raw_ds.table_names[0],
+                    ),
+                    ownership=FileOwnership.SCAFFOLD,
+                )
+            )
+
+        for mart in transform.marts:
+            product_ir.exposed_marts.append(
+                ExposedMart(
+                    schema_name=schema_name,
+                    name=mart.name,
+                    unique_key=list(mart.contract.unique_key),
+                    not_null=list(mart.contract.not_null),
+                )
+            )
+            audits = _build_sqlmesh_audits(mart.contract)
+            files.extend(
+                [
+                    FileSpec(
+                        relative_path=base / "transform" / "models" / "marts" / f"{mart.name}.sql",
+                        content=render_template(
+                            "sqlmesh/mart_model.sql.j2",
+                            schema_name=schema_name,
+                            mart_name=mart.name,
+                            product_name=dp.metadata.name,
+                            audits=audits,
+                        ),
+                        ownership=FileOwnership.SCAFFOLD,
+                    ),
+                    FileSpec(
+                        relative_path=base / "transform" / "tests" / f"test_{mart.name}.yaml",
+                        content=render_template(
+                            "sqlmesh/mart_test.yaml.j2",
+                            schema_name=schema_name,
+                            mart_name=mart.name,
+                            product_name=dp.metadata.name,
+                        ),
+                        ownership=FileOwnership.SCAFFOLD,
+                    ),
+                ]
+            )
+
+        return files

@@ -1,0 +1,45 @@
+name: dpf-check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      products: ${{ "{{" }} steps.affected.outputs.products {{ "}}" }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v5
+      - name: Install workspace dependencies
+        run: uv sync --frozen
+      - name: Validate manifests, contracts, and managed drift
+        run: uv run dpf check
+      - name: Detect affected data products
+        id: affected
+        run: |
+          PRODUCTS=$(uv run dpf affected --json)
+          echo "products=$PRODUCTS" >> "$GITHUB_OUTPUT"
+      - name: Lint and run tests
+        run: |
+          uv run ruff check .
+          if [ -d tests ]; then uv run pytest -v; fi
+
+  test-affected:
+    needs: check
+    if: ${{ "{{" }} needs.check.outputs.products != '[]' && needs.check.outputs.products != '' {{ "}}" }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        product: ${{ "{{" }} fromJson(needs.check.outputs.products) {{ "}}" }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --frozen
+      - name: Run local dev verification for ${{ "{{" }} matrix.product {{ "}}" }}
+        run: uv run dpf dev "${{ "{{" }} matrix.product {{ "}}" }}"

@@ -1,0 +1,3 @@
+"""Data Product Factory (dpf)."""
+
+__version__ = "0.1.0"

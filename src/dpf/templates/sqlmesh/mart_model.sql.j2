@@ -1,0 +1,15 @@
+MODEL (
+  name {{ schema_name }}.{{ mart_name }},
+  kind FULL{% if audits %},
+  audits (
+{% for audit in audits %}
+    {{ audit }}{{ "," if not loop.last else "" }}
+{% endfor %}
+  ){% endif %}
+
+);
+
+SELECT
+  id,
+  sample_value
+FROM {{ schema_name }}.stg_{{ product_name }}

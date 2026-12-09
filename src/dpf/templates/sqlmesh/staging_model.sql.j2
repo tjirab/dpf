@@ -1,0 +1,12 @@
+MODEL (
+  name {{ schema_name }}.stg_{{ product_name }},
+  kind FULL,
+  audits (
+    not_null(columns := (id))
+  )
+);
+
+SELECT
+  id,
+  sample_value
+FROM {{ raw_schema }}.{{ primary_table }}

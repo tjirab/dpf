@@ -1,0 +1,18 @@
+[project]
+name = "{{ package_name }}"
+version = "0.1.0"
+description = "Data product {{ qualified_id }}"
+requires-python = ">={{ python_version }}"
+dependencies = [
+{% for dep in dependencies %}
+    "{{ dep }}",
+{% endfor %}
+]
+{% if prod_extra %}
+
+[project.optional-dependencies]
+prod = ["sqlmesh[{{ prod_extra }}]>=0.140.0"]
+{% endif %}
+
+[tool.uv]
+package = false

@@ -1,0 +1,209 @@
+"""Pydantic v2 manifest schemas and YAML loaders for platform and data-product specs."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+ProdEngine = Literal["snowflake", "bigquery", "postgres", "motherduck"]
+
+
+class _StrictModel(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+
+class PlatformMetadata(_StrictModel):
+    name: str = Field(min_length=1)
+
+
+class PlatformDefaults(_StrictModel):
+    python: str = "3.12"
+    package_manager: Literal["uv"] = Field(default="uv", alias="packageManager")
+    local_engine: Literal["duckdb"] = Field(default="duckdb", alias="localEngine")
+    prod_engine: ProdEngine = Field(default="snowflake", alias="prodEngine")
+
+
+class ProviderPolicy(_StrictModel):
+    allowed: list[str] = Field(min_length=1)
+    default: str = Field(min_length=1)
+
+
+class PlatformProviders(_StrictModel):
+    ingestion: ProviderPolicy = Field(
+        default_factory=lambda: ProviderPolicy(allowed=["dlt"], default="dlt")
+    )
+    transformation: ProviderPolicy = Field(
+        default_factory=lambda: ProviderPolicy(allowed=["sqlmesh"], default="sqlmesh")
+    )
+    export: ProviderPolicy = Field(
+        default_factory=lambda: ProviderPolicy(allowed=["dlt"], default="dlt")
+    )
+
+
+class PlatformPolicies(_StrictModel):
+    require_owner: bool = Field(default=True, alias="requireOwner")
+    require_domain_tag: bool = Field(default=True, alias="requireDomainTag")
+    enforce_managed_check_in_ci: bool = Field(default=True, alias="enforceManagedCheckInCI")
+    require_mart_contracts: bool = Field(default=True, alias="requireMartContracts")
+    generate_codeowners: bool = Field(default=True, alias="generateCodeowners")
+    allowed_export_destinations: list[str] | None = Field(
+        default=None, alias="allowedExportDestinations"
+    )
+
+
+class PlatformConfig(_StrictModel):
+    api_version: Literal["dpf.dev/v1alpha1"] = Field(
+        default="dpf.dev/v1alpha1", alias="apiVersion"
+    )
+    kind: Literal["PlatformConfig"] = "PlatformConfig"
+    metadata: PlatformMetadata
+    defaults: PlatformDefaults = Field(default_factory=PlatformDefaults)
+    providers: PlatformProviders = Field(default_factory=PlatformProviders)
+    policies: PlatformPolicies = Field(default_factory=PlatformPolicies)
+
+
+class ProductMetadata(_StrictModel):
+    name: str = Field(min_length=1, pattern=r"^[a-z][a-z0-9_]*$")
+    domain: str = Field(min_length=1, pattern=r"^[a-z][a-z0-9_]*$")
+    owner: str = ""
+    tags: list[str] = Field(default_factory=list)
+
+
+class IngestionSource(_StrictModel):
+    type: Literal["verified", "custom"] = "custom"
+    name: str = Field(min_length=1)
+    resources: list[str] = Field(min_length=1)
+    write_disposition: Literal["merge", "append", "replace"] = Field(
+        default="merge", alias="writeDisposition"
+    )
+    primary_key: str | list[str] | None = Field(default="id", alias="primaryKey")
+
+
+class IngestionCapability(_StrictModel):
+    provider: str = "dlt"
+    source: IngestionSource
+    schedule: str | None = None
+
+
+class MartContract(_StrictModel):
+    unique_key: list[str] = Field(default_factory=list, alias="uniqueKey")
+    not_null: list[str] = Field(default_factory=list, alias="notNull")
+
+
+class MartSpec(_StrictModel):
+    name: str = Field(min_length=1, pattern=r"^[a-z][a-z0-9_]*$")
+    contract: MartContract = Field(default_factory=MartContract)
+
+
+class TransformationCapability(_StrictModel):
+    provider: str = "sqlmesh"
+    dialect: str = "duckdb"
+    marts: list[MartSpec] = Field(default_factory=list)
+
+
+class ExportTarget(_StrictModel):
+    name: str = Field(min_length=1)
+    from_mart: str = Field(min_length=1, alias="fromMart")
+    destination: Literal["filesystem", "duckdb", "postgres", "s3", "gcs"] = "filesystem"
+    format: Literal["parquet", "jsonl", "table"] = "parquet"
+
+
+class ExportCapability(_StrictModel):
+    provider: str = "dlt"
+    targets: list[ExportTarget] = Field(min_length=1)
+
+
+class ProductCapabilities(_StrictModel):
+    ingestion: IngestionCapability | None = None
+    transformation: TransformationCapability | None = None
+    export: ExportCapability | None = None
+
+
+class DataProduct(_StrictModel):
+    api_version: Literal["dpf.dev/v1alpha1"] = Field(
+        default="dpf.dev/v1alpha1", alias="apiVersion"
+    )
+    kind: Literal["DataProduct"] = "DataProduct"
+    managed: bool = True
+    metadata: ProductMetadata
+    capabilities: ProductCapabilities
+
+    @field_validator("capabilities")
+    @classmethod
+    def _require_at_least_one_capability(cls, value: ProductCapabilities) -> ProductCapabilities:
+        if not any([value.ingestion, value.transformation, value.export]):
+            raise ValueError("DataProduct must declare at least one capability")
+        return value
+
+    @property
+    def qualified_id(self) -> str:
+        """Return canonical '<domain>/<name>' identifier."""
+        return f"{self.metadata.domain}/{self.metadata.name}"
+
+    @property
+    def slug(self) -> str:
+        """Return underscore-joined identifier '<domain>_<name>'."""
+        return f"{self.metadata.domain}_{self.metadata.name}"
+
+
+class LoadedProduct(_StrictModel):
+    """DataProduct paired with its source directory relative to monorepo root."""
+
+    manifest: DataProduct
+    path: Path
+
+
+def _load_yaml_dict(file_path: Path) -> dict:
+    raw = yaml.safe_load(file_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"Expected YAML mapping in {file_path}")
+    return raw
+
+
+def load_platform_config(root: Path) -> PlatformConfig:
+    """Load and validate platform.yaml from the monorepo root."""
+    platform_file = root / "platform.yaml"
+    if not platform_file.is_file():
+        raise FileNotFoundError(f"platform.yaml not found at {platform_file}")
+    return PlatformConfig.model_validate(_load_yaml_dict(platform_file))
+
+
+def discover_products(root: Path) -> list[LoadedProduct]:
+    """Discover and validate all products/*/*/data-product.yaml manifests."""
+    products_dir = root / "products"
+    if not products_dir.is_dir():
+        return []
+
+    loaded: list[LoadedProduct] = []
+    for manifest_path in sorted(products_dir.glob("*/*/data-product.yaml")):
+        product_dir = manifest_path.parent
+        manifest = DataProduct.model_validate(_load_yaml_dict(manifest_path))
+        expected_rel = Path("products") / manifest.metadata.domain / manifest.metadata.name
+        actual_rel = product_dir.relative_to(root)
+        if actual_rel != expected_rel:
+            raise ValueError(
+                f"Product directory '{actual_rel}' does not match metadata '{expected_rel}'"
+            )
+        loaded.append(LoadedProduct(manifest=manifest, path=actual_rel))
+    return loaded
+
+
+def load_captured_raw_schemas(product_dir: Path) -> dict[str, dict[str, str]]:
+    """Load optional schemas/raw.yaml captured from DuckDB, returning {table: {col: type}}."""
+    raw_file = product_dir / "schemas" / "raw.yaml"
+    if not raw_file.is_file():
+        return {}
+    data = yaml.safe_load(raw_file.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        return {}
+    tables = data.get("tables", {})
+    if not isinstance(tables, dict):
+        return {}
+    return {
+        str(table): {str(col): str(dtype) for col, dtype in cols.items()}
+        for table, cols in tables.items()
+        if isinstance(cols, dict)
+    }

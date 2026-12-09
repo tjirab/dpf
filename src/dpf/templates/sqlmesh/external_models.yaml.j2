@@ -1,0 +1,19 @@
+{% if datasets %}
+{% for ds in datasets %}
+{% for table in ds.table_names %}
+{% set cols = ds.table_columns.get(table) %}
+- name: {{ ds.schema_name }}.{{ table }}
+  columns:
+{% if cols %}
+{% for col_name, col_type in cols.items() %}
+    {{ col_name }}: {{ col_type }}
+{% endfor %}
+{% else %}
+    id: TEXT
+    sample_value: BIGINT
+{% endif %}
+{% endfor %}
+{% endfor %}
+{% else %}
+[]
+{% endif %}
