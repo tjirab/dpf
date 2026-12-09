@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import re
 from dataclasses import dataclass
@@ -31,6 +32,20 @@ class SyncAction:
 class DriftIssue:
     relative_path: Path
     reason: str
+    expected_content: str = ""
+
+
+def compute_unified_diff(root: Path, relative_path: Path, expected_content: str) -> str:
+    """Compute unified diff between existing file on disk and expected content."""
+    target = root / relative_path
+    existing = target.read_text(encoding="utf-8") if target.is_file() else ""
+    diff_lines = difflib.unified_diff(
+        existing.splitlines(keepends=True),
+        expected_content.splitlines(keepends=True),
+        fromfile=f"a/{relative_path.as_posix()}",
+        tofile=f"b/{relative_path.as_posix()}",
+    )
+    return "".join(diff_lines)
 
 
 def _comment_prefix(path: Path) -> str:
@@ -110,9 +125,14 @@ def check_managed_drift(root: Path, specs: list[FileSpec]) -> list[DriftIssue]:
         if spec.ownership != FileOwnership.MANAGED:
             continue
         target = root / spec.relative_path
+        expected = render_file_content(spec)
         if not target.is_file():
             issues.append(
-                DriftIssue(spec.relative_path, "Managed file is missing (run `dpf sync`)")
+                DriftIssue(
+                    spec.relative_path,
+                    "Managed file is missing (run `dpf sync`)",
+                    expected,
+                )
             )
             continue
 
@@ -123,6 +143,7 @@ def check_managed_drift(root: Path, specs: list[FileSpec]) -> list[DriftIssue]:
                 DriftIssue(
                     spec.relative_path,
                     "Missing dpf managed header (file was modified or overwritten)",
+                    expected,
                 )
             )
             continue
@@ -134,16 +155,17 @@ def check_managed_drift(root: Path, specs: list[FileSpec]) -> list[DriftIssue]:
                 DriftIssue(
                     spec.relative_path,
                     "Managed file was manually edited (checksum mismatch; run `dpf sync`)",
+                    expected,
                 )
             )
             continue
 
-        expected = render_file_content(spec)
         if actual != expected:
             issues.append(
                 DriftIssue(
                     spec.relative_path,
                     "Managed file is out of sync with manifest (run `dpf sync`)",
+                    expected,
                 )
             )
 
