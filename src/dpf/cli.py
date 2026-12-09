@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 import click
 import yaml
+from click.shell_completion import get_completion_class
 from rich.console import Console
 
 from dpf import __version__
@@ -17,40 +19,111 @@ from dpf.models import (
     PlatformConfig,
     PlatformDefaults,
     PlatformMetadata,
+    PlatformPolicies,
     discover_products,
     load_platform_config,
 )
 from dpf.plugins import list_registered_providers
 from dpf.policy import validate_workspace
-from dpf.runner import capture_raw_schemas, eject_product, find_product, run_product_dev
+from dpf.runner import (
+    DevStepError,
+    capture_raw_schemas,
+    collect_doctor_checks,
+    eject_product,
+    find_product,
+    run_product_dev,
+)
 from dpf.synthesizer import (
     SyncActionKind,
     apply_sync_plan,
     check_managed_drift,
     compute_sync_plan,
+    compute_unified_diff,
+)
+from dpf.ux import (
+    EXIT_RUNTIME_ERROR,
+    EXIT_VALIDATION_ERROR,
+    build_status_rows,
+    prompt_add_options,
+    prompt_init_options,
+    render_diff,
+    render_doctor_table,
+    render_error_panel,
+    render_status_table,
+    should_prompt,
 )
 
 console = Console()
 _PRODUCT_ARG_RE = re.compile(r"^([a-z][a-z0-9_]*)/([a-z][a-z0-9_]*)$")
 
 
-def _run_sync(root: Path, *, dry_run: bool = False) -> dict[SyncActionKind, int]:
+def _emit_json(payload: Any) -> None:
+    click.echo(json.dumps(payload, indent=2))
+
+
+def _run_sync(
+    root: Path,
+    *,
+    dry_run: bool = False,
+    show_diff: bool = False,
+    as_json: bool = False,
+) -> dict[SyncActionKind, int]:
     platform = load_platform_config(root)
     products = discover_products(root)
     violations = validate_workspace(platform, products)
     if violations:
-        for v in violations:
-            console.print(f"[red]Policy error[/red] [{v.scope}]: {v.message}")
-        raise click.ClickException("Validation failed; aborting sync.")
+        if as_json:
+            _emit_json(
+                {
+                    "ok": False,
+                    "dry_run": dry_run,
+                    "policy_violations": [
+                        {"scope": v.scope, "message": v.message} for v in violations
+                    ],
+                }
+            )
+        else:
+            lines = [f"[{v.scope}] {v.message}" for v in violations]
+            render_error_panel(
+                console,
+                "Policy validation failed",
+                lines,
+                "Fix data-product.yaml or platform.yaml and re-run `dpf check`.",
+            )
+        raise SystemExit(EXIT_VALIDATION_ERROR)
 
     _, specs = resolve_workspace(platform, products, root=root)
     actions = compute_sync_plan(root, specs)
     counts = apply_sync_plan(root, actions, dry_run=dry_run)
 
+    if as_json:
+        _emit_json(
+            {
+                "ok": True,
+                "dry_run": dry_run,
+                "counts": {k.value: v for k, v in counts.items()},
+                "actions": [
+                    {
+                        "path": a.relative_path.as_posix(),
+                        "ownership": a.ownership.value,
+                        "action": a.kind.value,
+                    }
+                    for a in actions
+                    if a.kind != SyncActionKind.UNCHANGED
+                ],
+            }
+        )
+        return counts
+
     prefix = "[yellow](dry-run)[/yellow] " if dry_run else ""
     for action in actions:
         if action.kind != SyncActionKind.UNCHANGED:
             console.print(f"  {prefix}{action.kind.value:9s} {action.relative_path}")
+            if show_diff:
+                diff_text = compute_unified_diff(
+                    root, action.relative_path, action.rendered_content
+                )
+                render_diff(console, diff_text)
 
     console.print(
         f"{prefix}Sync complete: {counts[SyncActionKind.CREATE]} created, "
@@ -81,7 +154,17 @@ def main() -> None:
     default="snowflake",
     show_default=True,
 )
-def init(name: str, target_dir: Path, prod_engine: str) -> None:
+@click.option(
+    "--interactive/--non-interactive",
+    default=None,
+    help="Force or disable interactive prompts.",
+)
+def init(
+    name: str,
+    target_dir: Path,
+    prod_engine: str,
+    interactive: bool | None,
+) -> None:
     """Initialize a new dpf monorepo with platform.yaml, uv workspace, and base CI."""
     root = target_dir.resolve()
     root.mkdir(parents=True, exist_ok=True)
@@ -89,9 +172,14 @@ def init(name: str, target_dir: Path, prod_engine: str) -> None:
     if platform_path.exists():
         raise click.ClickException(f"{platform_path} already exists.")
 
+    gen_codeowners = True
+    if should_prompt(interactive):
+        name, prod_engine, gen_codeowners = prompt_init_options(name, prod_engine)
+
     config = PlatformConfig(
         metadata=PlatformMetadata(name=name),
         defaults=PlatformDefaults(prod_engine=prod_engine),  # type: ignore[arg-type]
+        policies=PlatformPolicies(generate_codeowners=gen_codeowners),
     )
     payload = config.model_dump(by_alias=True)
     platform_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
@@ -100,7 +188,7 @@ def init(name: str, target_dir: Path, prod_engine: str) -> None:
 
 
 @main.command()
-@click.argument("product")
+@click.argument("product", required=False)
 @click.option("--path", "root_dir", type=click.Path(path_type=Path), default=Path("."))
 @click.option("--owner", default="data-team@example.com", show_default=True)
 @click.option("--tag", "tags", multiple=True, default=("core",))
@@ -108,8 +196,13 @@ def init(name: str, target_dir: Path, prod_engine: str) -> None:
 @click.option("--transform/--no-transform", default=True, show_default=True)
 @click.option("--export/--no-export", "with_export", default=True, show_default=True)
 @click.option("--sync/--no-sync", "do_sync", default=True, show_default=True)
+@click.option(
+    "--interactive/--non-interactive",
+    default=None,
+    help="Force or disable interactive prompts.",
+)
 def add(
-    product: str,
+    product: str | None,
     root_dir: Path,
     owner: str,
     tags: tuple[str, ...],
@@ -117,8 +210,33 @@ def add(
     transform: bool,
     with_export: bool,
     do_sync: bool,
+    interactive: bool | None,
 ) -> None:
     """Add a new data product (<domain>/<name>) and synthesize its files."""
+    source_type = "custom"
+    source_name: str | None = None
+    resources: list[str] | None = None
+    schedule: str | None = "0 * * * *"
+    chosen_tags = list(tags)
+
+    if should_prompt(interactive) or product is None:
+        if not should_prompt(interactive) and product is None:
+            raise click.ClickException(
+                "Missing argument 'PRODUCT' (<domain>/<name>) in non-interactive mode."
+            )
+        opts = prompt_add_options(product, owner, tags, ingest, transform, with_export)
+        product = opts["product"]
+        owner = opts["owner"]
+        chosen_tags = opts["tags"]
+        ingest = opts["ingest"]
+        source_type = opts["source_type"]
+        source_name = opts["source_name"]
+        resources = opts["resources"]
+        schedule = opts["schedule"]
+        transform = opts["transform"]
+        with_export = opts["export"]
+
+    assert product is not None
     match = _PRODUCT_ARG_RE.match(product)
     if not match:
         raise click.ClickException("Product must match '<domain>/<name>' (lowercase snake_case).")
@@ -136,19 +254,21 @@ def add(
     if manifest_path.exists():
         raise click.ClickException(f"Data product already exists at {manifest_path}")
 
-    capabilities: dict = {}
+    capabilities: dict[str, Any] = {}
     if ingest:
-        capabilities["ingestion"] = {
+        ing_cfg: dict[str, Any] = {
             "provider": "dlt",
             "source": {
-                "type": "custom",
-                "name": f"{domain}_{name}_source",
-                "resources": [name],
+                "type": source_type,
+                "name": source_name or f"{domain}_{name}_source",
+                "resources": resources or [name],
                 "writeDisposition": "merge",
                 "primaryKey": "id",
             },
-            "schedule": "0 * * * *",
         }
+        if schedule:
+            ing_cfg["schedule"] = schedule
+        capabilities["ingestion"] = ing_cfg
     if transform:
         mart_name = f"mart_{name}"
         capabilities["transformation"] = {
@@ -185,7 +305,7 @@ def add(
             "name": name,
             "domain": domain,
             "owner": owner,
-            "tags": list(tags),
+            "tags": chosen_tags,
         },
         "capabilities": capabilities,
     }
@@ -200,40 +320,132 @@ def add(
 @main.command()
 @click.option("--path", "root_dir", type=click.Path(path_type=Path), default=Path("."))
 @click.option("--dry-run", is_flag=True, help="Preview changes without writing files.")
-def sync(root_dir: Path, dry_run: bool) -> None:
+@click.option("--diff", "show_diff", is_flag=True, help="Show colorized unified diffs.")
+@click.option("--json", "as_json", is_flag=True, help="Emit structured JSON summary.")
+def sync(root_dir: Path, dry_run: bool, show_diff: bool, as_json: bool) -> None:
     """Synthesize managed files and scaffold missing user files across the monorepo."""
-    _run_sync(root_dir.resolve(), dry_run=dry_run)
+    _run_sync(root_dir.resolve(), dry_run=dry_run, show_diff=show_diff, as_json=as_json)
 
 
 @main.command()
 @click.option("--path", "root_dir", type=click.Path(path_type=Path), default=Path("."))
-def check(root_dir: Path) -> None:
+@click.option("--diff", "show_diff", is_flag=True, help="Show unified diffs for drifted files.")
+@click.option("--json", "as_json", is_flag=True, help="Emit structured JSON output.")
+def check(root_dir: Path, show_diff: bool, as_json: bool) -> None:
     """Validate manifests, platform policies, contracts, and managed-file drift."""
     root = root_dir.resolve()
     try:
         platform = load_platform_config(root)
         products = discover_products(root)
     except (FileNotFoundError, ValueError) as exc:
+        if as_json:
+            _emit_json({"ok": False, "error": str(exc)})
+            raise SystemExit(EXIT_RUNTIME_ERROR) from exc
         raise click.ClickException(str(exc)) from exc
 
     violations = validate_workspace(platform, products)
     _, specs = resolve_workspace(platform, products, root=root)
     drift = check_managed_drift(root, specs)
+    managed_count = sum(1 for s in specs if s.ownership.value == "managed")
+    ok = not violations and not drift
 
-    for v in violations:
-        console.print(f"[red]Policy error[/red] [{v.scope}]: {v.message}")
-    for d in drift:
-        console.print(f"[red]Drift error[/red] [{d.relative_path}]: {d.reason}")
-
-    if violations or drift:
-        raise click.ClickException(
-            f"Check failed: {len(violations)} policy error(s), {len(drift)} drift issue(s)."
+    if as_json:
+        _emit_json(
+            {
+                "ok": ok,
+                "products": len(products),
+                "managed_files": managed_count,
+                "policy_violations": [
+                    {"scope": v.scope, "message": v.message} for v in violations
+                ],
+                "drift_issues": [
+                    {"path": d.relative_path.as_posix(), "reason": d.reason} for d in drift
+                ],
+            }
         )
+        raise SystemExit(0 if ok else EXIT_VALIDATION_ERROR)
+
+    if violations:
+        render_error_panel(
+            console,
+            f"Policy errors ({len(violations)})",
+            [f"[{v.scope}] {v.message}" for v in violations],
+            "Fix data-product.yaml or platform.yaml and re-run `dpf check`.",
+        )
+
+    if drift:
+        render_error_panel(
+            console,
+            f"Managed drift detected ({len(drift)})",
+            [f"[{d.relative_path}] {d.reason}" for d in drift],
+            "Run `dpf sync` to restore managed files, `dpf sync --dry-run --diff` to inspect, "
+            "or `dpf eject <domain>/<name>` to opt out.",
+        )
+        if show_diff:
+            for d in drift:
+                diff_text = compute_unified_diff(root, d.relative_path, d.expected_content)
+                render_diff(console, diff_text)
+
+    if not ok:
+        raise SystemExit(EXIT_VALIDATION_ERROR)
 
     console.print(
         f"[green]Check passed[/green]: {len(products)} data product(s), "
-        f"{sum(1 for s in specs if s.ownership.value == 'managed')} managed file(s) verified."
+        f"{managed_count} managed file(s) verified."
     )
+
+
+@main.command()
+@click.option("--path", "root_dir", type=click.Path(path_type=Path), default=Path("."))
+@click.option("--json", "as_json", is_flag=True, help="Emit structured JSON output.")
+def status(root_dir: Path, as_json: bool) -> None:
+    """Show a summary of all data products, capabilities, drift, and policy status."""
+    root = root_dir.resolve()
+    try:
+        platform = load_platform_config(root)
+        products = discover_products(root)
+    except (FileNotFoundError, ValueError) as exc:
+        if as_json:
+            _emit_json({"ok": False, "error": str(exc)})
+            raise SystemExit(EXIT_RUNTIME_ERROR) from exc
+        raise click.ClickException(str(exc)) from exc
+
+    rows = build_status_rows(root, platform, products)
+    if as_json:
+        _emit_json(
+            {
+                "platform": platform.metadata.name,
+                "prod_engine": platform.defaults.prod_engine,
+                "products": rows,
+            }
+        )
+        return
+    render_status_table(console, platform.metadata.name, platform.defaults.prod_engine, rows)
+
+
+@main.command()
+@click.option("--path", "root_dir", type=click.Path(path_type=Path), default=Path("."))
+@click.option("--json", "as_json", is_flag=True, help="Emit structured JSON output.")
+def doctor(root_dir: Path, as_json: bool) -> None:
+    """Verify local Python, uv, git, and workspace toolchains."""
+    root = root_dir.resolve()
+    checks = collect_doctor_checks(root)
+    all_ok = all(c.ok for c in checks)
+    if as_json:
+        _emit_json(
+            {
+                "ok": all_ok,
+                "checks": [
+                    {"name": c.name, "ok": c.ok, "detail": c.detail, "hint": c.hint}
+                    for c in checks
+                ],
+            }
+        )
+        raise SystemExit(0 if all_ok else EXIT_RUNTIME_ERROR)
+
+    render_doctor_table(console, checks)
+    if not all_ok:
+        raise SystemExit(EXIT_RUNTIME_ERROR)
 
 
 @main.command()
@@ -248,6 +460,7 @@ def check(root_dir: Path) -> None:
     help="Snapshot dlt DuckDB schema into schemas/raw.yaml and re-sync external_models.yaml.",
 )
 @click.option("--test-only", is_flag=True, help="Run SQLMesh unit tests only.")
+@click.option("--verbose", is_flag=True, help="Stream raw subprocess output directly.")
 def dev(
     product: str,
     root_dir: Path,
@@ -255,21 +468,43 @@ def dev(
     skip_export: bool,
     capture_schema: bool,
     test_only: bool,
+    verbose: bool,
 ) -> None:
     """Run local DuckDB ingest -> schema capture -> SQLMesh -> export for <domain>/<name>."""
     root = root_dir.resolve()
+
+    def _on_start(idx: int, total: int, name: str) -> None:
+        console.print(f"[cyan][{idx}/{total}][/cyan] {name}...")
+
+    def _on_done(name: str, elapsed: float) -> None:
+        console.print(f"  [green]✓[/green] {name} ({elapsed:.2f}s)")
+
     try:
-        run_product_dev(
+        result = run_product_dev(
             root,
             product,
             skip_ingest=skip_ingest,
             skip_export=skip_export,
             capture_schema=capture_schema,
             test_only=test_only,
+            verbose=verbose,
+            on_step_start=_on_start,
+            on_step_done=_on_done,
         )
+    except DevStepError as exc:
+        tail = exc.output.splitlines()[-15:] if exc.output else ["(no output captured)"]
+        render_error_panel(
+            console,
+            f"Dev step failed: {exc.step_name}",
+            tail,
+            f"Re-run `dpf dev {product} --verbose` to inspect full output.",
+        )
+        raise SystemExit(EXIT_RUNTIME_ERROR) from exc
     except Exception as exc:
         raise click.ClickException(str(exc)) from exc
-    console.print(f"[green]Dev run complete[/green]: {product}")
+
+    total_s = sum(s.duration_s for s in result.steps)
+    console.print(f"[green]Dev run complete[/green]: {product} ({total_s:.2f}s)")
 
 
 @main.command("capture-schema")
@@ -330,7 +565,22 @@ def affected(
 
 
 @main.command()
-def plugins() -> None:
+@click.option("--json", "as_json", is_flag=True, help="Emit structured JSON output.")
+def plugins(as_json: bool) -> None:
     """List registered product and horizontal workspace provider plugins."""
-    for item in list_registered_providers():
+    items = list_registered_providers()
+    if as_json:
+        _emit_json([{"group": i.group, "name": i.name, "source": i.source} for i in items])
+        return
+    for item in items:
         console.print(f"{item.group:32s} {item.name:18s} ({item.source})")
+
+
+@main.command()
+@click.argument("shell", type=click.Choice(["bash", "zsh", "fish"]))
+def completion(shell: str) -> None:
+    """Print shell completion script for bash, zsh, or fish."""
+    comp_cls = get_completion_class(shell)
+    assert comp_cls is not None
+    comp = comp_cls(main, {}, "dpf", "_DPF_COMPLETE")
+    click.echo(comp.source())

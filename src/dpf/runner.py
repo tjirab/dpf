@@ -1,12 +1,16 @@
-"""Local DuckDB runner, schema capture, and eject operations for data products."""
+"""Local DuckDB runner, schema capture, doctor checks, and eject operations."""
 
 from __future__ import annotations
 
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
@@ -50,6 +54,43 @@ _TYPE_MAP = {
     "TIMESTAMP": "TIMESTAMP",
     "TIMESTAMP WITH TIME ZONE": "TIMESTAMPTZ",
 }
+
+
+@dataclass(frozen=True)
+class StepResult:
+    """Timing and name of a completed `dpf dev` step."""
+
+    name: str
+    duration_s: float
+
+
+@dataclass(frozen=True)
+class DevRunResult:
+    """Result summary of a `dpf dev` execution."""
+
+    product: str
+    steps: list[StepResult]
+
+
+@dataclass(frozen=True)
+class DoctorCheck:
+    """Single environment readiness check for `dpf doctor`."""
+
+    name: str
+    ok: bool
+    detail: str
+    hint: str = ""
+
+
+class DevStepError(RuntimeError):
+    """Raised when a `dpf dev` pipeline step fails."""
+
+    def __init__(self, step_name: str, command: list[str], returncode: int, output: str) -> None:
+        self.step_name = step_name
+        self.command = command
+        self.returncode = returncode
+        self.output = output
+        super().__init__(f"Step '{step_name}' failed with exit code {returncode}")
 
 
 def find_product(root: Path, product_id: str) -> LoadedProduct:
@@ -120,6 +161,41 @@ def capture_raw_schemas(
     return out_path
 
 
+def _execute_step(
+    name: str,
+    fn: Callable[[], None],
+    *,
+    index: int,
+    total: int,
+    on_start: Callable[[int, int, str], None] | None,
+    on_done: Callable[[str, float], None] | None,
+) -> StepResult:
+    if on_start:
+        on_start(index, total, name)
+    started = time.monotonic()
+    fn()
+    elapsed = time.monotonic() - started
+    if on_done:
+        on_done(name, elapsed)
+    return StepResult(name=name, duration_s=elapsed)
+
+
+def _run_subprocess(
+    step_name: str, cmd: list[str], *, env: dict[str, str], verbose: bool
+) -> None:
+    try:
+        subprocess.run(
+            cmd,
+            check=True,
+            env=env,
+            capture_output=not verbose,
+            text=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        combined = ((exc.stdout or "") + "\n" + (exc.stderr or "")).strip()
+        raise DevStepError(step_name, cmd, exc.returncode, combined) from exc
+
+
 def run_product_dev(
     root: Path,
     product_id: str,
@@ -128,8 +204,11 @@ def run_product_dev(
     skip_export: bool = False,
     capture_schema: bool = True,
     test_only: bool = False,
+    verbose: bool = False,
     python_bin: str | None = None,
-) -> None:
+    on_step_start: Callable[[int, int, str], None] | None = None,
+    on_step_done: Callable[[str, float], None] | None = None,
+) -> DevRunResult:
     """Execute the local DuckDB development loop for a single data product."""
     product = find_product(root, product_id)
     product_dir = root / product.path
@@ -139,36 +218,152 @@ def run_product_dev(
     env = _safe_env(root, db_path)
     caps = product.manifest.capabilities
 
+    planned: list[tuple[str, Callable[[], None]]] = []
+
     if caps.ingestion and not skip_ingest and not test_only:
-        subprocess.run(
-            [py_exe, str(product_dir / "ingest" / "pipeline.py")],
-            check=True,
-            env=env,
+        planned.append(
+            (
+                "Ingest (dlt)",
+                lambda: _run_subprocess(
+                    "Ingest (dlt)",
+                    [py_exe, str(product_dir / "ingest" / "pipeline.py")],
+                    env=env,
+                    verbose=verbose,
+                ),
+            )
         )
         if capture_schema and product.manifest.managed:
-            capture_raw_schemas(root, product, db_path, python_bin=py_exe)
-            platform = load_platform_config(root)
-            products = discover_products(root)
-            _, specs = resolve_workspace(platform, products, root=root)
-            actions = compute_sync_plan(root, specs)
-            apply_sync_plan(root, actions)
+
+            def _capture_and_sync() -> None:
+                capture_raw_schemas(root, product, db_path, python_bin=py_exe)
+                platform = load_platform_config(root)
+                products = discover_products(root)
+                _, specs = resolve_workspace(platform, products, root=root)
+                apply_sync_plan(root, compute_sync_plan(root, specs))
+
+            planned.append(("Capture schema & sync", _capture_and_sync))
 
     if caps.transformation:
         transform_dir = str(product_dir / "transform")
-        subprocess.run([sqlmesh_exe, "-p", transform_dir, "test"], check=True, env=env)
+        planned.append(
+            (
+                "SQLMesh tests",
+                lambda td=transform_dir: _run_subprocess(
+                    "SQLMesh tests",
+                    [sqlmesh_exe, "-p", td, "test"],
+                    env=env,
+                    verbose=verbose,
+                ),
+            )
+        )
         if not test_only:
-            subprocess.run(
-                [sqlmesh_exe, "-p", transform_dir, "plan", "--no-prompts", "--auto-apply"],
-                check=True,
-                env=env,
+            planned.append(
+                (
+                    "SQLMesh plan & audits",
+                    lambda td=transform_dir: _run_subprocess(
+                        "SQLMesh plan & audits",
+                        [sqlmesh_exe, "-p", td, "plan", "--no-prompts", "--auto-apply"],
+                        env=env,
+                        verbose=verbose,
+                    ),
+                )
             )
 
     if caps.export and not skip_export and not test_only:
-        subprocess.run(
-            [py_exe, str(product_dir / "export" / "pipeline.py")],
-            check=True,
-            env=env,
+        planned.append(
+            (
+                "Export (dlt)",
+                lambda: _run_subprocess(
+                    "Export (dlt)",
+                    [py_exe, str(product_dir / "export" / "pipeline.py")],
+                    env=env,
+                    verbose=verbose,
+                ),
+            )
         )
+
+    total = len(planned)
+    results: list[StepResult] = []
+    for idx, (step_name, fn) in enumerate(planned, start=1):
+        results.append(
+            _execute_step(
+                step_name,
+                fn,
+                index=idx,
+                total=total,
+                on_start=on_step_start,
+                on_done=on_step_done,
+            )
+        )
+    return DevRunResult(product=product_id, steps=results)
+
+
+def collect_doctor_checks(root: Path, *, python_bin: str | None = None) -> list[DoctorCheck]:
+    """Inspect local toolchain readiness for dpf and workspace execution."""
+    checks: list[DoctorCheck] = []
+
+    py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+    checks.append(
+        DoctorCheck(
+            name="python",
+            ok=sys.version_info >= (3, 12),
+            detail=f"{py_ver} ({sys.executable})",
+            hint="Install Python >= 3.12" if sys.version_info < (3, 12) else "",
+        )
+    )
+
+    for binary, hint in (
+        ("uv", "Install uv: https://docs.astral.sh/uv/"),
+        ("git", "Install git to enable affected-product detection"),
+    ):
+        found = shutil.which(binary)
+        if found:
+            proc = subprocess.run([found, "--version"], capture_output=True, text=True)
+            detail = proc.stdout.strip() or found
+            checks.append(DoctorCheck(name=binary, ok=True, detail=detail))
+        else:
+            checks.append(DoctorCheck(name=binary, ok=False, detail="not found", hint=hint))
+
+    has_platform = (root / "platform.yaml").is_file()
+    if has_platform:
+        venv_py = root / ".venv" / "bin" / "python"
+        target_py = python_bin or (str(venv_py) if venv_py.is_file() else "")
+        if not target_py:
+            checks.append(
+                DoctorCheck(
+                    name="workspace .venv",
+                    ok=False,
+                    detail=f"missing at {venv_py}",
+                    hint="Run `uv sync` in the monorepo root",
+                )
+            )
+        else:
+            checks.append(DoctorCheck(name="workspace .venv", ok=True, detail=target_py))
+            for pkg in ("dlt", "sqlmesh", "duckdb"):
+                proc = subprocess.run(
+                    [
+                        target_py,
+                        "-c",
+                        f"import importlib.metadata as m; print(m.version('{pkg}'))",
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                if proc.returncode == 0:
+                    checks.append(
+                        DoctorCheck(name=pkg, ok=True, detail=proc.stdout.strip())
+                    )
+                else:
+                    checks.append(
+                        DoctorCheck(
+                            name=pkg,
+                            ok=False,
+                            detail="not installed in workspace .venv",
+                            hint="Run `uv sync` in the monorepo root",
+                        )
+                    )
+
+    return checks
 
 
 def eject_product(root: Path, product_id: str) -> list[Path]:
