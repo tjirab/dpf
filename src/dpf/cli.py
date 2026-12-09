@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 from typing import Any
@@ -43,22 +42,25 @@ from dpf.synthesizer import (
 from dpf.ux import (
     EXIT_RUNTIME_ERROR,
     EXIT_VALIDATION_ERROR,
+    OutputFormat,
     build_status_rows,
+    emit_json,
+    emit_txt,
     prompt_add_options,
     prompt_init_options,
+    render_affected_table,
     render_diff,
     render_doctor_table,
     render_error_panel,
+    render_plugins_table,
     render_status_table,
+    render_sync_table,
     should_prompt,
+    with_output_options,
 )
 
 console = Console()
 _PRODUCT_ARG_RE = re.compile(r"^([a-z][a-z0-9_]*)/([a-z][a-z0-9_]*)$")
-
-
-def _emit_json(payload: Any) -> None:
-    click.echo(json.dumps(payload, indent=2))
 
 
 def _run_sync(
@@ -66,14 +68,14 @@ def _run_sync(
     *,
     dry_run: bool = False,
     show_diff: bool = False,
-    as_json: bool = False,
+    output_format: OutputFormat = "table",
 ) -> dict[SyncActionKind, int]:
     platform = load_platform_config(root)
     products = discover_products(root)
     violations = validate_workspace(platform, products)
     if violations:
-        if as_json:
-            _emit_json(
+        if output_format == "json":
+            emit_json(
                 {
                     "ok": False,
                     "dry_run": dry_run,
@@ -82,6 +84,8 @@ def _run_sync(
                     ],
                 }
             )
+        elif output_format == "txt":
+            emit_txt([["POLICY", v.scope, v.message] for v in violations])
         else:
             lines = [f"[{v.scope}] {v.message}" for v in violations]
             render_error_panel(
@@ -96,8 +100,8 @@ def _run_sync(
     actions = compute_sync_plan(root, specs)
     counts = apply_sync_plan(root, actions, dry_run=dry_run)
 
-    if as_json:
-        _emit_json(
+    if output_format == "json":
+        emit_json(
             {
                 "ok": True,
                 "dry_run": dry_run,
@@ -115,16 +119,33 @@ def _run_sync(
         )
         return counts
 
-    prefix = "[yellow](dry-run)[/yellow] " if dry_run else ""
-    for action in actions:
-        if action.kind != SyncActionKind.UNCHANGED:
-            console.print(f"  {prefix}{action.kind.value:9s} {action.relative_path}")
-            if show_diff:
+    if output_format == "txt":
+        rows = [
+            [a.kind.value, a.ownership.value, a.relative_path.as_posix()]
+            for a in actions
+            if a.kind != SyncActionKind.UNCHANGED
+        ]
+        rows.append(
+            [
+                "SUMMARY",
+                f"created={counts[SyncActionKind.CREATE]}",
+                f"updated={counts[SyncActionKind.UPDATE]}",
+                f"unchanged={counts[SyncActionKind.UNCHANGED]}",
+            ]
+        )
+        emit_txt(rows)
+        return counts
+
+    render_sync_table(console, actions, dry_run=dry_run)
+    if show_diff:
+        for action in actions:
+            if action.kind != SyncActionKind.UNCHANGED:
                 diff_text = compute_unified_diff(
                     root, action.relative_path, action.rendered_content
                 )
                 render_diff(console, diff_text)
 
+    prefix = "[yellow](dry-run)[/yellow] " if dry_run else ""
     console.print(
         f"{prefix}Sync complete: {counts[SyncActionKind.CREATE]} created, "
         f"{counts[SyncActionKind.UPDATE]} updated, "
@@ -321,25 +342,33 @@ def add(
 @click.option("--path", "root_dir", type=click.Path(path_type=Path), default=Path("."))
 @click.option("--dry-run", is_flag=True, help="Preview changes without writing files.")
 @click.option("--diff", "show_diff", is_flag=True, help="Show colorized unified diffs.")
-@click.option("--json", "as_json", is_flag=True, help="Emit structured JSON summary.")
-def sync(root_dir: Path, dry_run: bool, show_diff: bool, as_json: bool) -> None:
+@with_output_options
+def sync(root_dir: Path, dry_run: bool, show_diff: bool, output_format: OutputFormat) -> None:
     """Synthesize managed files and scaffold missing user files across the monorepo."""
-    _run_sync(root_dir.resolve(), dry_run=dry_run, show_diff=show_diff, as_json=as_json)
+    _run_sync(
+        root_dir.resolve(),
+        dry_run=dry_run,
+        show_diff=show_diff,
+        output_format=output_format,
+    )
 
 
 @main.command()
 @click.option("--path", "root_dir", type=click.Path(path_type=Path), default=Path("."))
 @click.option("--diff", "show_diff", is_flag=True, help="Show unified diffs for drifted files.")
-@click.option("--json", "as_json", is_flag=True, help="Emit structured JSON output.")
-def check(root_dir: Path, show_diff: bool, as_json: bool) -> None:
+@with_output_options
+def check(root_dir: Path, show_diff: bool, output_format: OutputFormat) -> None:
     """Validate manifests, platform policies, contracts, and managed-file drift."""
     root = root_dir.resolve()
     try:
         platform = load_platform_config(root)
         products = discover_products(root)
     except (FileNotFoundError, ValueError) as exc:
-        if as_json:
-            _emit_json({"ok": False, "error": str(exc)})
+        if output_format == "json":
+            emit_json({"ok": False, "error": str(exc)})
+            raise SystemExit(EXIT_RUNTIME_ERROR) from exc
+        if output_format == "txt":
+            emit_txt([["ERROR", str(exc)]])
             raise SystemExit(EXIT_RUNTIME_ERROR) from exc
         raise click.ClickException(str(exc)) from exc
 
@@ -349,8 +378,8 @@ def check(root_dir: Path, show_diff: bool, as_json: bool) -> None:
     managed_count = sum(1 for s in specs if s.ownership.value == "managed")
     ok = not violations and not drift
 
-    if as_json:
-        _emit_json(
+    if output_format == "json":
+        emit_json(
             {
                 "ok": ok,
                 "products": len(products),
@@ -364,6 +393,15 @@ def check(root_dir: Path, show_diff: bool, as_json: bool) -> None:
             }
         )
         raise SystemExit(0 if ok else EXIT_VALIDATION_ERROR)
+
+    if output_format == "txt":
+        if ok:
+            emit_txt([["OK", f"products={len(products)}", f"managed={managed_count}"]])
+            return
+        rows = [["POLICY", v.scope, v.message] for v in violations]
+        rows.extend([["DRIFT", d.relative_path.as_posix(), d.reason] for d in drift])
+        emit_txt(rows)
+        raise SystemExit(EXIT_VALIDATION_ERROR)
 
     if violations:
         render_error_panel(
@@ -397,22 +435,25 @@ def check(root_dir: Path, show_diff: bool, as_json: bool) -> None:
 
 @main.command()
 @click.option("--path", "root_dir", type=click.Path(path_type=Path), default=Path("."))
-@click.option("--json", "as_json", is_flag=True, help="Emit structured JSON output.")
-def status(root_dir: Path, as_json: bool) -> None:
+@with_output_options
+def status(root_dir: Path, output_format: OutputFormat) -> None:
     """Show a summary of all data products, capabilities, drift, and policy status."""
     root = root_dir.resolve()
     try:
         platform = load_platform_config(root)
         products = discover_products(root)
     except (FileNotFoundError, ValueError) as exc:
-        if as_json:
-            _emit_json({"ok": False, "error": str(exc)})
+        if output_format == "json":
+            emit_json({"ok": False, "error": str(exc)})
+            raise SystemExit(EXIT_RUNTIME_ERROR) from exc
+        if output_format == "txt":
+            emit_txt([["ERROR", str(exc)]])
             raise SystemExit(EXIT_RUNTIME_ERROR) from exc
         raise click.ClickException(str(exc)) from exc
 
     rows = build_status_rows(root, platform, products)
-    if as_json:
-        _emit_json(
+    if output_format == "json":
+        emit_json(
             {
                 "platform": platform.metadata.name,
                 "prod_engine": platform.defaults.prod_engine,
@@ -420,19 +461,33 @@ def status(root_dir: Path, as_json: bool) -> None:
             }
         )
         return
+    if output_format == "txt":
+        emit_txt(
+            [
+                [
+                    r["product"],
+                    r["owner"],
+                    "managed" if r["managed"] else "ejected",
+                    f"drift={r['drift_count']}",
+                    f"policy={r['policy_count']}",
+                ]
+                for r in rows
+            ]
+        )
+        return
     render_status_table(console, platform.metadata.name, platform.defaults.prod_engine, rows)
 
 
 @main.command()
 @click.option("--path", "root_dir", type=click.Path(path_type=Path), default=Path("."))
-@click.option("--json", "as_json", is_flag=True, help="Emit structured JSON output.")
-def doctor(root_dir: Path, as_json: bool) -> None:
+@with_output_options
+def doctor(root_dir: Path, output_format: OutputFormat) -> None:
     """Verify local Python, uv, git, and workspace toolchains."""
     root = root_dir.resolve()
     checks = collect_doctor_checks(root)
     all_ok = all(c.ok for c in checks)
-    if as_json:
-        _emit_json(
+    if output_format == "json":
+        emit_json(
             {
                 "ok": all_ok,
                 "checks": [
@@ -440,6 +495,15 @@ def doctor(root_dir: Path, as_json: bool) -> None:
                     for c in checks
                 ],
             }
+        )
+        raise SystemExit(0 if all_ok else EXIT_RUNTIME_ERROR)
+
+    if output_format == "txt":
+        emit_txt(
+            [
+                ["OK" if c.ok else "FAIL", c.name, c.detail, c.hint]
+                for c in checks
+            ]
         )
         raise SystemExit(0 if all_ok else EXIT_RUNTIME_ERROR)
 
@@ -543,12 +607,12 @@ def eject(product: str, root_dir: Path) -> None:
 @click.option("--path", "root_dir", type=click.Path(path_type=Path), default=Path("."))
 @click.option("--base", "base_ref", default="origin/main", show_default=True)
 @click.option("--changed-file", "changed_files", multiple=True, help="Explicit changed paths.")
-@click.option("--json", "as_json", is_flag=True, help="Emit JSON array for CI matrices.")
+@with_output_options
 def affected(
     root_dir: Path,
     base_ref: str,
     changed_files: tuple[str, ...],
-    as_json: bool,
+    output_format: OutputFormat,
 ) -> None:
     """List '<domain>/<name>' data products impacted by git diff or --changed-file."""
     root = root_dir.resolve()
@@ -557,23 +621,27 @@ def affected(
         changed_files=list(changed_files) if changed_files else None,
         base_ref=base_ref,
     )
-    if as_json:
-        click.echo(json.dumps(products))
+    if output_format == "json":
+        emit_json(products)
         return
-    for item in products:
-        click.echo(item)
+    if output_format == "txt":
+        emit_txt([[p] for p in products])
+        return
+    render_affected_table(console, products)
 
 
 @main.command()
-@click.option("--json", "as_json", is_flag=True, help="Emit structured JSON output.")
-def plugins(as_json: bool) -> None:
+@with_output_options
+def plugins(output_format: OutputFormat) -> None:
     """List registered product and horizontal workspace provider plugins."""
     items = list_registered_providers()
-    if as_json:
-        _emit_json([{"group": i.group, "name": i.name, "source": i.source} for i in items])
+    if output_format == "json":
+        emit_json([{"group": i.group, "name": i.name, "source": i.source} for i in items])
         return
-    for item in items:
-        console.print(f"{item.group:32s} {item.name:18s} ({item.source})")
+    if output_format == "txt":
+        emit_txt([[i.group, i.name, i.source] for i in items])
+        return
+    render_plugins_table(console, items)
 
 
 @main.command()
