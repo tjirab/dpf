@@ -88,19 +88,35 @@ def test_diff_and_json_outputs_across_sync_check_and_status(tmp_path: Path) -> N
     res_missing_status_human = runner.invoke(main, ["status", "--path", str(repo)])
     assert res_missing_status_human.exit_code == EXIT_RUNTIME_ERROR
 
+    res_missing_check_txt = runner.invoke(main, ["check", "-o", "txt", "--path", str(repo)])
+    assert res_missing_check_txt.exit_code == EXIT_RUNTIME_ERROR
+    assert res_missing_check_txt.output.startswith("ERROR\t")
+
+    res_missing_status_txt = runner.invoke(main, ["status", "-o", "txt", "--path", str(repo)])
+    assert res_missing_status_txt.exit_code == EXIT_RUNTIME_ERROR
+    assert res_missing_status_txt.output.startswith("ERROR\t")
+
     assert runner.invoke(main, ["init", "acme", "--path", str(repo)]).exit_code == 0
     assert runner.invoke(main, ["add", "billing/invoices", "--path", str(repo)]).exit_code == 0
     assert runner.invoke(main, ["add", "sales/orders", "--path", str(repo)]).exit_code == 0
     assert runner.invoke(main, ["eject", "sales/orders", "--path", str(repo)]).exit_code == 0
 
-    # Clean check --json and clean status table
+    # Clean check --json, -o txt, and clean status table / txt
     clean_check = runner.invoke(main, ["check", "--json", "--path", str(repo)])
     assert clean_check.exit_code == 0, clean_check.output
     assert json.loads(clean_check.output)["ok"] is True
 
+    clean_check_txt = runner.invoke(main, ["check", "-o", "txt", "--path", str(repo)])
+    assert clean_check_txt.exit_code == 0
+    assert clean_check_txt.output.startswith("OK\tproducts=2")
+
     clean_status = runner.invoke(main, ["status", "--path", str(repo)])
     assert clean_status.exit_code == 0
     assert "clean" in clean_status.output
+
+    clean_status_txt = runner.invoke(main, ["status", "-o", "txt", "--path", str(repo)])
+    assert clean_status_txt.exit_code == 0
+    assert "billing/invoices\t" in clean_status_txt.output
 
     # Introduce drift in billing/invoices
     managed_file = repo / "products" / "billing" / "invoices" / "ingest" / "pipeline.py"
@@ -114,17 +130,26 @@ def test_diff_and_json_outputs_across_sync_check_and_status(tmp_path: Path) -> N
     assert "Managed drift detected" in res_check_diff.output
     assert "# drift" in res_check_diff.output
 
-    # check --json
+    # check --json and -o txt
     res_check_json = runner.invoke(main, ["check", "--json", "--path", str(repo)])
     assert res_check_json.exit_code == EXIT_VALIDATION_ERROR
     payload = json.loads(res_check_json.output)
     assert payload["ok"] is False
     assert len(payload["drift_issues"]) == 1
 
-    # sync --dry-run --diff
+    res_check_txt = runner.invoke(main, ["check", "-o", "txt", "--path", str(repo)])
+    assert res_check_txt.exit_code == EXIT_VALIDATION_ERROR
+    assert "DRIFT\tproducts/billing/invoices/ingest/pipeline.py" in res_check_txt.output
+
+    # sync --dry-run --diff and -o txt
     res_sync_diff = runner.invoke(main, ["sync", "--dry-run", "--diff", "--path", str(repo)])
     assert res_sync_diff.exit_code == 0
     assert "--- a/products/billing/invoices/ingest/pipeline.py" in res_sync_diff.output
+
+    res_sync_txt = runner.invoke(main, ["sync", "--dry-run", "-o", "txt", "--path", str(repo)])
+    assert res_sync_txt.exit_code == 0
+    assert "update\tmanaged\tproducts/billing/invoices/ingest/pipeline.py" in res_sync_txt.output
+    assert "SUMMARY\tcreated=0\tupdated=1" in res_sync_txt.output
 
     # sync --dry-run --json
     res_sync_json = runner.invoke(main, ["sync", "--dry-run", "--json", "--path", str(repo)])
@@ -151,10 +176,14 @@ def test_diff_and_json_outputs_across_sync_check_and_status(tmp_path: Path) -> N
     assert by_name["billing/invoices"]["policy_count"] == 1
     assert by_name["sales/orders"]["managed"] is False
 
-    # sync fails cleanly with policy JSON and Rich panel
+    # sync fails cleanly with policy JSON, txt, and Rich panel
     res_sync_pol_json = runner.invoke(main, ["sync", "--json", "--path", str(repo)])
     assert res_sync_pol_json.exit_code == EXIT_VALIDATION_ERROR
     assert json.loads(res_sync_pol_json.output)["ok"] is False
+
+    res_sync_pol_txt = runner.invoke(main, ["sync", "-o", "txt", "--path", str(repo)])
+    assert res_sync_pol_txt.exit_code == EXIT_VALIDATION_ERROR
+    assert res_sync_pol_txt.output.startswith("POLICY\t")
 
     res_sync_pol = runner.invoke(main, ["sync", "--path", str(repo)])
     assert res_sync_pol.exit_code == EXIT_VALIDATION_ERROR
@@ -174,6 +203,10 @@ def test_doctor_command_and_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     res_fail_json = runner.invoke(main, ["doctor", "--json", "--path", str(repo)])
     assert res_fail_json.exit_code == EXIT_RUNTIME_ERROR
     assert json.loads(res_fail_json.output)["ok"] is False
+
+    res_fail_txt = runner.invoke(main, ["doctor", "-o", "txt", "--path", str(repo)])
+    assert res_fail_txt.exit_code == EXIT_RUNTIME_ERROR
+    assert "FAIL\tworkspace .venv" in res_fail_txt.output
 
     # Simulate valid .venv and installed packages + missing binary branch
     venv_py = repo / ".venv" / "bin" / "python"
@@ -245,12 +278,48 @@ def test_dev_step_progress_verbose_and_failure_panel(
     assert "boom stderr" in res_fail.output
 
 
-def test_plugins_json_and_shell_completion() -> None:
+def test_plugins_and_affected_output_formats(tmp_path: Path) -> None:
     runner = CliRunner()
+    # plugins table, txt, json
+    res_plugins_tbl = runner.invoke(main, ["plugins"])
+    assert res_plugins_tbl.exit_code == 0, res_plugins_tbl.output
+    assert "dpf plugins" in res_plugins_tbl.output
+    assert "codeowners" in res_plugins_tbl.output
+
+    res_plugins_txt = runner.invoke(main, ["plugins", "-o", "txt"])
+    assert res_plugins_txt.exit_code == 0
+    assert "dpf.workspace.providers\tcodeowners\tentry_point:dpf" in res_plugins_txt.output
+
     res_plugins = runner.invoke(main, ["plugins", "--json"])
     assert res_plugins.exit_code == 0, res_plugins.output
     items = json.loads(res_plugins.output)
     assert any(i["name"] == "codeowners" for i in items)
+
+    # affected table (empty + non-empty) and txt
+    repo = tmp_path / "monorepo"
+    assert runner.invoke(main, ["init", "acme", "--path", str(repo)]).exit_code == 0
+    assert runner.invoke(main, ["add", "billing/invoices", "--path", str(repo)]).exit_code == 0
+
+    res_aff_empty = runner.invoke(
+        main, ["affected", "--path", str(repo), "--changed-file", "README.md"]
+    )
+    assert res_aff_empty.exit_code == 0
+    assert "No affected data products" in res_aff_empty.output
+
+    res_aff_tbl = runner.invoke(
+        main,
+        ["affected", "--path", str(repo), "--changed-file", "platform.yaml"],
+    )
+    assert res_aff_tbl.exit_code == 0
+    assert "dpf affected" in res_aff_tbl.output
+    assert "billing/invoices" in res_aff_tbl.output
+
+    res_aff_txt = runner.invoke(
+        main,
+        ["affected", "-o", "txt", "--path", str(repo), "--changed-file", "platform.yaml"],
+    )
+    assert res_aff_txt.exit_code == 0
+    assert res_aff_txt.output.strip() == "billing/invoices"
 
     for shell in ("bash", "zsh", "fish"):
         res_comp = runner.invoke(main, ["completion", shell])

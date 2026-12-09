@@ -1,12 +1,16 @@
-"""Rich terminal rendering, interactive prompts, status builders, and exit codes."""
+"""Rich terminal rendering, interactive prompts, output helpers, and exit codes."""
 
 from __future__ import annotations
 
+import functools
+import json
 import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
+import click
 from rich.console import Console
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
@@ -15,15 +19,50 @@ from rich.table import Table
 
 from dpf.engine import resolve_workspace
 from dpf.models import LoadedProduct, PlatformConfig
+from dpf.plugins import DiscoveredPlugin
 from dpf.policy import validate_workspace
 from dpf.runner import DoctorCheck
-from dpf.synthesizer import check_managed_drift
+from dpf.synthesizer import SyncAction, SyncActionKind, check_managed_drift
 
 EXIT_OK = 0
 EXIT_RUNTIME_ERROR = 1
 EXIT_VALIDATION_ERROR = 2
 
+OutputFormat = Literal["table", "json", "txt"]
+
 _PRODUCT_ARG_RE = re.compile(r"^([a-z][a-z0-9_]*)/([a-z][a-z0-9_]*)$")
+
+
+def with_output_options(func: Callable[..., Any]) -> Callable[..., Any]:
+    """Attach consistent `-o/--output [table|json|txt]` and `--json` flags."""
+
+    @click.option("--json", "as_json", is_flag=True, help="Shortcut for --output json.")
+    @click.option(
+        "-o",
+        "--output",
+        "output_fmt",
+        type=click.Choice(["table", "json", "txt"]),
+        default="table",
+        show_default=True,
+        help="Output format.",
+    )
+    @functools.wraps(func)
+    def wrapper(*args: Any, output_fmt: str, as_json: bool, **kwargs: Any) -> Any:
+        fmt: OutputFormat = "json" if as_json else output_fmt  # type: ignore[assignment]
+        return func(*args, output_format=fmt, **kwargs)
+
+    return wrapper
+
+
+def emit_json(payload: Any) -> None:
+    """Print structured JSON to stdout."""
+    click.echo(json.dumps(payload, indent=2))
+
+
+def emit_txt(rows: list[list[str]]) -> None:
+    """Print plain tab-delimited lines for shell/script consumption."""
+    for row in rows:
+        click.echo("\t".join(row))
 
 
 def should_prompt(interactive: bool | None, *, json_output: bool = False) -> bool:
@@ -49,17 +88,29 @@ def render_error_panel(console: Console, title: str, lines: list[str], hint: str
     console.print(Panel(body, title=title, border_style="red", expand=False))
 
 
+def _make_table(title: str, columns: list[tuple[str, bool]]) -> Table:
+    table = Table(title=title)
+    for idx, (col_name, no_wrap) in enumerate(columns):
+        style = "bold cyan" if idx == 0 else None
+        table.add_column(col_name, style=style, no_wrap=no_wrap)
+    return table
+
+
 def render_status_table(
     console: Console, platform_name: str, prod_engine: str, rows: list[dict[str, Any]]
 ) -> None:
     """Render a summary table of all data products in the monorepo."""
-    table = Table(title=f"Platform: {platform_name} (prodEngine={prod_engine})")
-    table.add_column("Product", style="bold cyan", no_wrap=True)
-    table.add_column("Owner")
-    table.add_column("Capabilities")
-    table.add_column("Mode", no_wrap=True)
-    table.add_column("Drift", no_wrap=True)
-    table.add_column("Policy", no_wrap=True)
+    table = _make_table(
+        f"dpf status — {platform_name} (prodEngine={prod_engine})",
+        [
+            ("Product", True),
+            ("Owner", False),
+            ("Capabilities", False),
+            ("Mode", True),
+            ("Drift", True),
+            ("Policy", True),
+        ],
+    )
 
     for row in rows:
         mode_str = "[green]managed[/green]" if row["managed"] else "[yellow]ejected[/yellow]"
@@ -83,16 +134,58 @@ def render_status_table(
 
 def render_doctor_table(console: Console, checks: list[DoctorCheck]) -> None:
     """Render `dpf doctor` check results as a Rich table."""
-    table = Table(title="dpf doctor")
-    table.add_column("Check", style="bold")
-    table.add_column("Status")
-    table.add_column("Detail")
-    table.add_column("Hint")
-
+    table = _make_table(
+        "dpf doctor",
+        [("Check", True), ("Status", True), ("Detail", False), ("Hint", False)],
+    )
     for chk in checks:
         status = "[green]OK[/green]" if chk.ok else "[red]FAIL[/red]"
         table.add_row(chk.name, status, chk.detail, chk.hint)
+    console.print(table)
 
+
+def render_plugins_table(console: Console, items: list[DiscoveredPlugin]) -> None:
+    """Render `dpf plugins` using the standard Rich table layout."""
+    table = _make_table(
+        "dpf plugins",
+        [("Name", True), ("Group", True), ("Source", False)],
+    )
+    for item in items:
+        table.add_row(item.name, item.group, item.source)
+    console.print(table)
+
+
+def render_affected_table(console: Console, products: list[str]) -> None:
+    """Render `dpf affected` using the standard Rich table layout."""
+    if not products:
+        console.print("[dim]No affected data products.[/dim]")
+        return
+    table = _make_table(
+        "dpf affected",
+        [("Product", True), ("Scope", False)],
+    )
+    for product in products:
+        table.add_row(product, "impacted")
+    console.print(table)
+
+
+def render_sync_table(console: Console, actions: list[SyncAction], *, dry_run: bool) -> None:
+    """Render pending or applied `dpf sync` actions as a Rich table."""
+    changed = [a for a in actions if a.kind != SyncActionKind.UNCHANGED]
+    if not changed:
+        return
+    title = "dpf sync (dry-run)" if dry_run else "dpf sync"
+    table = _make_table(
+        title,
+        [("Path", False), ("Action", True), ("Ownership", True)],
+    )
+    for action in changed:
+        color = "green" if action.kind == SyncActionKind.CREATE else "yellow"
+        table.add_row(
+            action.relative_path.as_posix(),
+            f"[{color}]{action.kind.value}[/{color}]",
+            action.ownership.value,
+        )
     console.print(table)
 
 
