@@ -1,0 +1,23 @@
+# Data Product Catalog — {{ platform_name }}
+
+Production engine: `{{ prod_engine }}`
+
+## Products
+
+| Product | Owner | Capabilities | Consumes | Marts |
+| :--- | :--- | :--- | :--- | :--- |
+{% for product in products %}
+| `{{ product.id }}` | {{ product.owner or "-" }} | {{ product.capabilities | join(", ") }} | {{ product.consumes | join(", ") if product.consumes else "-" }} | {{ product.marts | map(attribute="name") | join(", ") if product.marts else "-" }} |
+{% endfor %}
+
+## Lineage
+
+```mermaid
+flowchart LR
+{% for product in products %}
+  {{ product.id | replace("/", "_") }}["{{ product.id }}"]
+{% endfor %}
+{% for edge in lineage %}
+  {{ edge.from | replace("/", "_") }} -- "{{ edge.mart }}" --> {{ edge.to | replace("/", "_") }}
+{% endfor %}
+```

@@ -99,6 +99,7 @@ class SqlmeshTransformationProvider:
                     unique_key=list(mart.contract.unique_key),
                     not_null=list(mart.contract.not_null),
                     columns=mart_contract_columns(mart.contract),
+                    product_path=base.as_posix(),
                 )
             )
             audits = _build_sqlmesh_audits(mart.contract)

@@ -223,6 +223,8 @@ def build_status_rows(
             caps.append(f"transform:{dp.capabilities.transformation.provider}")
         if dp.capabilities.export:
             caps.append(f"export:{dp.capabilities.export.provider}")
+        if dp.capabilities.bi:
+            caps.append(f"bi:{dp.capabilities.bi.provider}")
 
         product_prefix = f"{item.path.as_posix()}/"
         p_drift = sum(

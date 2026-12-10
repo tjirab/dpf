@@ -81,6 +81,7 @@ def _resolve_consumed_marts(
                     unique_key=list(mart_spec.contract.unique_key),
                     not_null=list(mart_spec.contract.not_null),
                     columns=mart_contract_columns(mart_spec.contract),
+                    product_path=upstream_pir.product_path.as_posix(),
                 )
 
         if matched is not None and (matched.schema_name, matched.name) not in seen:

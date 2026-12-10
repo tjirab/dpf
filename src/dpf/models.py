@@ -85,6 +85,9 @@ class PlatformProviders(_StrictModel):
     export: ProviderPolicy = Field(
         default_factory=lambda: ProviderPolicy(allowed=["dlt"], default="dlt")
     )
+    bi: ProviderPolicy = Field(
+        default_factory=lambda: ProviderPolicy(allowed=["streamlit"], default="streamlit")
+    )
 
 
 class PlatformPolicies(_StrictModel):
@@ -93,6 +96,8 @@ class PlatformPolicies(_StrictModel):
     enforce_managed_check_in_ci: bool = Field(default=True, alias="enforceManagedCheckInCI")
     require_mart_contracts: bool = Field(default=True, alias="requireMartContracts")
     generate_codeowners: bool = Field(default=True, alias="generateCodeowners")
+    generate_dagster: bool = Field(default=False, alias="generateDagster")
+    generate_catalog: bool = Field(default=False, alias="generateCatalog")
     allowed_export_destinations: list[str] | None = Field(
         default=None, alias="allowedExportDestinations"
     )
@@ -160,10 +165,17 @@ class ExportCapability(_StrictModel):
     targets: list[ExportTarget] = Field(min_length=1)
 
 
+class BiCapability(_StrictModel):
+    provider: str = "streamlit"
+    title: str | None = None
+    port: int = Field(default=8501, ge=1, le=65535)
+
+
 class ProductCapabilities(_StrictModel):
     ingestion: IngestionCapability | None = None
     transformation: TransformationCapability | None = None
     export: ExportCapability | None = None
+    bi: BiCapability | None = None
 
 
 class DataProduct(_StrictModel):
@@ -188,7 +200,7 @@ class DataProduct(_StrictModel):
     @field_validator("capabilities")
     @classmethod
     def _require_at_least_one_capability(cls, value: ProductCapabilities) -> ProductCapabilities:
-        if not any([value.ingestion, value.transformation, value.export]):
+        if not any([value.ingestion, value.transformation, value.export, value.bi]):
             raise ValueError("DataProduct must declare at least one capability")
         return value
 

@@ -1,0 +1,53 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+
+import duckdb
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+PROD_ENGINE = "{{ prod_engine }}"
+STREAMLIT_PORT = {{ port }}
+
+MARTS: dict[str, dict[str, Any]] = {
+{% for mart_id, mart_repr in marts %}
+    "{{ mart_id }}": {{ mart_repr }},
+{% endfor %}
+}
+
+
+def load_mart(mart_id: str) -> tuple[list[str], list[tuple[Any, ...]]]:
+    """Load rows for a contracted mart from local DuckDB or prodEngine."""
+    if mart_id not in MARTS:
+        raise KeyError(f"Unknown mart '{mart_id}' for {{ qualified_id }}")
+    meta = MARTS[mart_id]
+    query = f"SELECT * FROM {meta['schema']}.{meta['name']}"
+    env = os.environ.get("DPF_ENV", "local")
+
+    if env == "local":
+        db_override = os.environ.get("DPF_LOCAL_DUCKDB_PATH")
+        db_path = Path(db_override) if db_override else (REPO_ROOT / meta["local_duckdb"])
+        if not db_path.is_file():
+            raise FileNotFoundError(f"DuckDB warehouse not found at {db_path}")
+        with duckdb.connect(str(db_path), read_only=True) as conn:
+            rel = conn.execute(query)
+            cols = [desc[0] for desc in rel.description]
+            return cols, rel.fetchall()
+
+    if PROD_ENGINE == "postgres":
+        import psycopg2
+
+        with psycopg2.connect(
+            host=os.environ.get("DPF_PG_HOST", "localhost"),
+            port=int(os.environ.get("DPF_PG_PORT", "5432")),
+            user=os.environ.get("DPF_PG_USER", ""),
+            password=os.environ.get("DPF_PG_PASSWORD", ""),
+            dbname=os.environ.get("DPF_PG_DATABASE", ""),
+        ) as conn:
+            with conn.cursor() as cur:
+                cur.execute(query)
+                cols = [desc[0] for desc in cur.description]
+                return cols, cur.fetchall()
+
+    raise NotImplementedError(f"Prod BI read not configured for prodEngine='{PROD_ENGINE}'")

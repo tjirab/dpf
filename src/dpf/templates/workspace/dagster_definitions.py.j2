@@ -1,0 +1,60 @@
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PLATFORM_NAME = "{{ platform_name }}"
+
+PRODUCT_SPECS: list[dict[str, Any]] = [
+{% for product_repr in products %}
+    {{ product_repr }},
+{% endfor %}
+]
+
+
+def _run_product_pipeline(spec: dict[str, Any]) -> None:
+    product_dir = REPO_ROOT / spec["product_path"]
+    if spec["has_ingestion"]:
+        subprocess.run(["python", str(product_dir / "ingest" / "pipeline.py")], check=True)
+    if spec["has_transformation"]:
+        subprocess.run(
+            ["sqlmesh", "-p", str(product_dir / "transform"), "plan", "--no-prompts", "--auto-apply"],
+            check=True,
+        )
+    if spec["has_export"]:
+        subprocess.run(["python", str(product_dir / "export" / "pipeline.py")], check=True)
+
+
+def build_definitions() -> Any:
+    """Build Dagster Definitions wired from dpf ProductIR schedules and consumes."""
+    from dagster import Definitions, ScheduleDefinition, asset, define_asset_job
+
+    assets = []
+    schedules = []
+
+    for spec in PRODUCT_SPECS:
+        def _make_asset(item: dict[str, Any]):
+            @asset(
+                name=item["slug"],
+                deps=item["depends_on"],
+                group_name=item["qualified_id"].split("/")[0],
+            )
+            def _product_asset() -> None:
+                _run_product_pipeline(item)
+
+            return _product_asset
+
+        assets.append(_make_asset(spec))
+        if spec["schedule"]:
+            job = define_asset_job(name=f"{spec['slug']}_job", selection=[spec["slug"]])
+            schedules.append(
+                ScheduleDefinition(
+                    name=f"{spec['slug']}_schedule",
+                    job=job,
+                    cron_schedule=spec["schedule"],
+                )
+            )
+
+    return Definitions(assets=assets, schedules=schedules)

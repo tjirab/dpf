@@ -24,10 +24,15 @@ sqlmesh = "dpf.providers.sqlmesh:SqlmeshTransformationProvider"
 [project.entry-points."dpf.providers.export"]
 dlt = "dpf.providers.dlt:DltExportProvider"
 
+[project.entry-points."dpf.providers.bi"]
+streamlit = "dpf.providers.bi:StreamlitBiProvider"
+
 [project.entry-points."dpf.workspace.providers"]
 core_workspace = "dpf.providers.workspace:CoreWorkspaceProvider"
 github_actions = "dpf.providers.workspace:GitHubActionsWorkspaceProvider"
 codeowners = "dpf.providers.workspace:CodeownersWorkspaceProvider"
+dagster = "dpf.providers.extensions:DagsterWorkspaceProvider"
+catalog = "dpf.providers.extensions:CatalogWorkspaceProvider"
 
 [build-system]
 requires = ["hatchling"]
@@ -50,3 +55,6 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+
+[tool.coverage.run]
+omit = ["src/dpf/templates/*"]

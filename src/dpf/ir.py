@@ -45,6 +45,7 @@ class ExposedMart:
     unique_key: list[str] = field(default_factory=list)
     not_null: list[str] = field(default_factory=list)
     columns: dict[str, str] = field(default_factory=dict)
+    product_path: str = ""
 
 
 def mart_contract_columns(contract: MartContract) -> dict[str, str]:
