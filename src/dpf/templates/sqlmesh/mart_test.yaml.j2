@@ -1,10 +1,20 @@
 test_{{ mart_name }}:
   model: {{ schema_name }}.{{ mart_name }}
   inputs:
-    {{ schema_name }}.stg_{{ product_name }}:
-      - id: row_1
-        sample_value: 100
+    {{ source_relation }}:
+{% for col, val in test_row.items() %}
+{% if loop.first %}
+      - {{ col }}: {{ val }}
+{% else %}
+        {{ col }}: {{ val }}
+{% endif %}
+{% endfor %}
   outputs:
     query:
-      - id: row_1
-        sample_value: 100
+{% for col, val in test_row.items() %}
+{% if loop.first %}
+      - {{ col }}: {{ val }}
+{% else %}
+        {{ col }}: {{ val }}
+{% endif %}
+{% endfor %}

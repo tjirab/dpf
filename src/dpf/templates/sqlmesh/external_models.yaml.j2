@@ -1,4 +1,4 @@
-{% if datasets %}
+{% if datasets or consumed_marts %}
 {% for ds in datasets %}
 {% for table in ds.table_names %}
 {% set cols = ds.table_columns.get(table) %}
@@ -13,6 +13,18 @@
     sample_value: BIGINT
 {% endif %}
 {% endfor %}
+{% endfor %}
+{% for mart in consumed_marts %}
+- name: {{ mart.schema_name }}.{{ mart.name }}
+  columns:
+{% if mart.columns %}
+{% for col_name, col_type in mart.columns.items() %}
+    {{ col_name }}: {{ col_type }}
+{% endfor %}
+{% else %}
+    id: TEXT
+    sample_value: BIGINT
+{% endif %}
 {% endfor %}
 {% else %}
 []

@@ -7,7 +7,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
 
-from dpf.models import DataProduct, PlatformConfig
+from dpf.models import DataProduct, MartContract, PlatformConfig
 
 
 class FileOwnership(StrEnum):
@@ -44,6 +44,18 @@ class ExposedMart:
     name: str
     unique_key: list[str] = field(default_factory=list)
     not_null: list[str] = field(default_factory=list)
+    columns: dict[str, str] = field(default_factory=dict)
+
+
+def mart_contract_columns(contract: MartContract) -> dict[str, str]:
+    """Derive deterministic external-model column stubs from a mart contract."""
+    cols: dict[str, str] = {}
+    for col in [*contract.unique_key, *contract.not_null]:
+        if col not in cols:
+            cols[col] = "TEXT"
+    if not cols:
+        cols = {"id": "TEXT", "sample_value": "BIGINT"}
+    return cols
 
 
 @dataclass
@@ -56,6 +68,7 @@ class ProductIR:
     dependencies: list[str] = field(default_factory=list)
     exposed_datasets: list[ExposedDataset] = field(default_factory=list)
     exposed_marts: list[ExposedMart] = field(default_factory=list)
+    consumed_marts: list[ExposedMart] = field(default_factory=list)
     files: list[FileSpec] = field(default_factory=list)
 
     @property
