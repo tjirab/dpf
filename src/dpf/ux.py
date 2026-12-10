@@ -3,19 +3,26 @@
 from __future__ import annotations
 
 import functools
+import importlib
 import json
+import os
 import re
+import select
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
 import click
-from rich.console import Console
+from rich.console import Console, Group
+from rich.live import Live
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 from rich.syntax import Syntax
 from rich.table import Table
+from rich.text import Text
 
 from dpf.engine import resolve_workspace
 from dpf.models import LoadedProduct, PlatformConfig
@@ -31,6 +38,36 @@ EXIT_VALIDATION_ERROR = 2
 OutputFormat = Literal["table", "json", "txt"]
 
 _PRODUCT_ARG_RE = re.compile(r"^([a-z][a-z0-9_]*)/([a-z][a-z0-9_]*)$")
+_TERMIOS = importlib.import_module("termios") if os.name == "posix" else None
+_TTY = importlib.import_module("tty") if os.name == "posix" else None
+_SINGLE_KEY_MAP = {
+    b"\r": "ENTER",
+    b"\n": "ENTER",
+    b" ": "SPACE",
+    b"\x03": "CTRL_C",
+    b"k": "UP",
+    b"K": "UP",
+    b"j": "DOWN",
+    b"J": "DOWN",
+    b"a": "ALL",
+    b"A": "ALL",
+}
+_ESC_ARROW_MAP = {
+    b"A": "UP",
+    b"B": "DOWN",
+    b"C": "RIGHT",
+    b"D": "LEFT",
+}
+
+
+@dataclass(frozen=True)
+class SelectOption:
+    """Selectable option rendered in cursor or checkbox onboarding menus."""
+
+    value: str
+    label: str
+    description: str = ""
+    checked: bool = False
 
 
 def with_output_options(func: Callable[..., Any]) -> Callable[..., Any]:
@@ -250,13 +287,250 @@ def normalize_transform_engine(value: str) -> str:
     return "dbt" if cleaned == "dbt-core" else cleaned
 
 
-def _render_choice_table(
-    console: Console, title: str, options: list[tuple[str, str]]
+def _read_key_from_tty(fd: int) -> str:
+    """Read one keypress or ANSI arrow escape sequence from a cbreak file descriptor."""
+    ch = os.read(fd, 1)
+    if ch != b"\x1b":
+        return _SINGLE_KEY_MAP.get(ch, "UNKNOWN")
+    ready, _, _ = select.select([fd], [], [], 0.05)
+    if not ready:
+        return "ESC"
+    nxt = os.read(fd, 1)
+    if nxt in (b"[", b"O"):
+        code = os.read(fd, 1)
+        return _ESC_ARROW_MAP.get(code, "UNKNOWN")
+    return "ESC"
+
+
+def _can_use_tui() -> bool:
+    """Return True when stdin/stdout support POSIX cbreak terminal input."""
+    if _TERMIOS is None or _TTY is None:
+        return False
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return False
+    try:
+        sys.stdin.fileno()
+        return True
+    except (AttributeError, OSError):
+        return False
+
+
+@contextmanager
+def _open_key_reader() -> Iterator[Callable[[], str]]:
+    """Temporarily put stdin into cbreak mode and yield a blocking key reader."""
+    assert _TERMIOS is not None and _TTY is not None
+    fd = sys.stdin.fileno()
+    old_attrs = _TERMIOS.tcgetattr(fd)
+    try:
+        _TTY.setcbreak(fd)
+        yield lambda: _read_key_from_tty(fd)
+    finally:
+        _TERMIOS.tcsetattr(fd, _TERMIOS.TCSADRAIN, old_attrs)
+
+
+def _render_menu_panel(
+    title: str,
+    hint: str,
+    options: list[SelectOption],
+    cursor: int,
+    *,
+    selected: set[str] | None = None,
+    error_msg: str = "",
+) -> Group:
+    """Build a Rich renderable for a cursor or checkbox selection menu."""
+    header = Text.assemble(
+        ("? ", "bold cyan"),
+        (title, "bold"),
+        (f"  ({hint})", "dim"),
+    )
+    grid = Table.grid(padding=(0, 2))
+    grid.add_column(no_wrap=True)
+    if selected is not None:
+        grid.add_column(no_wrap=True)
+    grid.add_column(no_wrap=True)
+    grid.add_column()
+
+    for idx, opt in enumerate(options):
+        focused = idx == cursor
+        pointer = "[bold cyan]❯[/bold cyan]" if focused else " "
+        label = f"[bold cyan]{opt.label}[/bold cyan]" if focused else opt.label
+        desc = f"[dim]{opt.description}[/dim]" if opt.description else ""
+        if selected is not None:
+            box = "[bold green][✓][/bold green]" if opt.value in selected else "[dim][ ][/dim]"
+            grid.add_row(pointer, box, label, desc)
+        else:
+            grid.add_row(pointer, label, desc)
+
+    items: list[Any] = [header, grid]
+    if error_msg:
+        items.append(Text(f"  ! {error_msg}", style="bold red"))
+    return Group(*items)
+
+
+def _drive_menu_keys(
+    console: Console,
+    render_fn: Callable[[], Group],
+    on_key: Callable[[str], bool],
+    *,
+    key_reader: Callable[[], str] | None = None,
 ) -> None:
-    table = _make_table(title, [("Option", True), ("Description", False)])
-    for opt, desc in options:
-        table.add_row(opt, desc)
-    console.print(table)
+    """Run an interactive Live menu loop until on_key returns True."""
+    reader_cm = nullcontext(key_reader) if key_reader is not None else _open_key_reader()
+    with reader_cm as read_key:
+        with Live(render_fn(), console=console, auto_refresh=False, transient=True) as live:
+            while True:
+                key = read_key()
+                if key in ("CTRL_C", "ESC"):
+                    raise click.Abort()
+                if on_key(key):
+                    return
+                live.update(render_fn(), refresh=True)
+
+
+def select_one(
+    title: str,
+    options: list[SelectOption],
+    *,
+    default: str | None = None,
+    console: Console | None = None,
+    key_reader: Callable[[], str] | None = None,
+) -> str:
+    """Interactively select one option using a cursor menu (with Prompt.ask fallback)."""
+    out = console or Console()
+    values = [o.value for o in options]
+    default_val = default if default in values else values[0]
+
+    if key_reader is not None or _can_use_tui():
+        cursor = values.index(default_val)
+
+        def _on_key(key: str) -> bool:
+            nonlocal cursor
+            if key == "UP":
+                cursor = (cursor - 1) % len(options)
+            elif key == "DOWN":
+                cursor = (cursor + 1) % len(options)
+            elif key == "ENTER":
+                return True
+            return False
+
+        _drive_menu_keys(
+            out,
+            lambda: _render_menu_panel(title, "↑/↓ move · Enter confirm", options, cursor),
+            _on_key,
+            key_reader=key_reader,
+        )
+        chosen = options[cursor]
+    else:
+        out.print(f"[bold]{title}[/bold]")
+        chosen_val = Prompt.ask(title, choices=values, default=default_val)
+        chosen = options[values.index(chosen_val)]
+
+    out.print(f"[green]✓[/green] [bold]{title}:[/bold] [cyan]{chosen.label}[/cyan]")
+    return chosen.value
+
+
+def select_many(
+    title: str,
+    options: list[SelectOption],
+    *,
+    defaults: list[str] | None = None,
+    min_selected: int = 0,
+    console: Console | None = None,
+    key_reader: Callable[[], str] | None = None,
+) -> list[str]:
+    """Interactively toggle multiple options via checkboxes (with Prompt.ask fallback)."""
+    out = console or Console()
+    values = [o.value for o in options]
+    valid_set = set(values)
+    default_list = (
+        [v for v in defaults if v in valid_set]
+        if defaults is not None
+        else [o.value for o in options if o.checked]
+    )
+
+    if key_reader is not None or _can_use_tui():
+        selected = set(default_list)
+        cursor = 0
+        error_msg = ""
+
+        def _on_key(key: str) -> bool:
+            nonlocal cursor, error_msg
+            if key == "UP":
+                cursor = (cursor - 1) % len(options)
+                error_msg = ""
+            elif key == "DOWN":
+                cursor = (cursor + 1) % len(options)
+                error_msg = ""
+            elif key == "SPACE":
+                val = options[cursor].value
+                if val in selected:
+                    selected.remove(val)
+                else:
+                    selected.add(val)
+                error_msg = ""
+            elif key == "ALL":
+                if len(selected) == len(options):
+                    selected.clear()
+                else:
+                    selected.update(values)
+                error_msg = ""
+            elif key == "ENTER":
+                if len(selected) < min_selected:
+                    error_msg = f"Select at least {min_selected} option(s)."
+                    return False
+                return True
+            return False
+
+        _drive_menu_keys(
+            out,
+            lambda: _render_menu_panel(
+                title,
+                "↑/↓ move · Space toggle · a all · Enter confirm",
+                options,
+                cursor,
+                selected=selected,
+                error_msg=error_msg,
+            ),
+            _on_key,
+            key_reader=key_reader,
+        )
+        chosen_values = [o.value for o in options if o.value in selected]
+    else:
+        chosen_values = _fallback_select_many(out, title, options, default_list, min_selected)
+
+    chosen_set = set(chosen_values)
+    summary = ", ".join(o.label for o in options if o.value in chosen_set) or "none"
+    out.print(f"[green]✓[/green] [bold]{title}:[/bold] [cyan]{summary}[/cyan]")
+    return chosen_values
+
+
+def _fallback_select_many(
+    out: Console,
+    title: str,
+    options: list[SelectOption],
+    defaults: list[str],
+    min_selected: int,
+) -> list[str]:
+    valid_values = [o.value for o in options]
+    valid_set = set(valid_values)
+    out.print(f"[bold]{title}[/bold] (options: {', '.join(valid_values)})")
+    default_str = ",".join(defaults) if defaults else "none"
+    while True:
+        raw = Prompt.ask(f"{title} (comma-separated)", default=default_str)
+        cleaned = raw.strip()
+        if cleaned.lower() in ("", "none") and "none" not in valid_set:
+            chosen: list[str] = []
+        else:
+            tokens = [t.strip() for t in cleaned.split(",") if t.strip()]
+            invalid = [t for t in tokens if t not in valid_set]
+            if invalid:
+                out.print(f"[red]Invalid choice(s): {', '.join(invalid)}[/red]")
+                continue
+            chosen = [o.value for o in options if o.value in set(tokens)]
+        if len(chosen) < min_selected:
+            out.print(f"[red]Select at least {min_selected} option(s).[/red]")
+            continue
+        return chosen
 
 
 def render_init_onboarding(console: Console) -> None:
@@ -264,7 +538,7 @@ def render_init_onboarding(console: Console) -> None:
     body = (
         "Bootstrap a declarative data platform monorepo ([bold]platform.yaml[/bold]).\n"
         "• Local dev & CI run fast on [cyan]DuckDB[/cyan] via [bold]dpf dev[/bold]\n"
-        "• Platform teams pick the production warehouse, transformation engine, and guardrails"
+        "• Pick your production warehouse, transformation engine(s), and guardrails"
     )
     console.print(
         Panel(
@@ -304,6 +578,7 @@ def prompt_init_options(
     prod_engine: str,
     transform_engine: str = "sqlmesh",
     *,
+    allowed_transforms: list[str] | None = None,
     console: Console | None = None,
 ) -> dict[str, Any]:
     """Interactively guide platform teams through `dpf init` configuration."""
@@ -312,57 +587,120 @@ def prompt_init_options(
 
     chosen_name = Prompt.ask("Platform name", default=name)
 
-    _render_choice_table(
-        out,
-        "Production warehouse engines",
-        [
-            ("snowflake", "Snowflake cloud data warehouse"),
-            ("bigquery", "Google Cloud BigQuery"),
-            ("postgres", "PostgreSQL (managed or self-hosted)"),
-            ("motherduck", "Serverless cloud DuckDB via MotherDuck"),
-        ],
-    )
-    chosen_engine = Prompt.ask(
+    chosen_engine = select_one(
         "Production warehouse engine",
-        choices=["snowflake", "bigquery", "postgres", "motherduck"],
+        [
+            SelectOption("snowflake", "snowflake", "Snowflake cloud data warehouse"),
+            SelectOption("bigquery", "bigquery", "Google Cloud BigQuery"),
+            SelectOption("postgres", "postgres", "PostgreSQL (managed or self-hosted)"),
+            SelectOption("motherduck", "motherduck", "Serverless cloud DuckDB via MotherDuck"),
+        ],
         default=prod_engine,
+        console=out,
     )
 
-    _render_choice_table(
-        out,
+    if allowed_transforms is not None:
+        initial_transforms = [normalize_transform_engine(t) for t in allowed_transforms]
+    elif transform_engine == "both":
+        initial_transforms = ["sqlmesh", "dbt"]
+    else:
+        initial_transforms = [normalize_transform_engine(transform_engine)]
+
+    selected_transforms = select_many(
         "Transformation engines",
         [
-            ("sqlmesh", "SQLMesh — semantic SQL models, unit tests, audits & virtual envs"),
-            ("dbt", "dbt-core — standard dbt SQL models, schema/data tests & dbt-duckdb"),
-            ("both", "Allow both sqlmesh and dbt across products (choose default next)"),
+            SelectOption(
+                "sqlmesh",
+                "sqlmesh",
+                "Semantic SQL models, unit tests, audits & virtual envs",
+            ),
+            SelectOption(
+                "dbt",
+                "dbt",
+                "Standard dbt-core SQL models, schema/data tests & dbt-duckdb",
+            ),
         ],
+        defaults=initial_transforms,
+        min_selected=1,
+        console=out,
     )
-    default_t_choice = (
-        "both" if transform_engine == "both" else normalize_transform_engine(transform_engine)
-    )
-    chosen_transform = Prompt.ask(
-        "Transformation engine",
-        choices=["sqlmesh", "dbt", "both"],
-        default=default_t_choice,
-    )
-    if chosen_transform == "both":
-        default_transform = Prompt.ask(
-            "Default transformation engine for new products",
-            choices=["sqlmesh", "dbt"],
-            default="sqlmesh",
-        )
-        allowed_transforms = ["sqlmesh", "dbt"]
-    else:
-        default_transform = chosen_transform
-        allowed_transforms = [chosen_transform]
 
-    gen_codeowners = Confirm.ask("Generate .github/CODEOWNERS automatically?", default=True)
+    if len(selected_transforms) > 1:
+        default_t = normalize_transform_engine(transform_engine)
+        if default_t not in selected_transforms:
+            default_t = selected_transforms[0]
+        default_transform = select_one(
+            "Default transformation engine for new products",
+            [
+                SelectOption(
+                    t,
+                    t,
+                    "Default engine used when `dpf add` omits --transform-engine",
+                )
+                for t in selected_transforms
+            ],
+            default=default_t,
+            console=out,
+        )
+    else:
+        default_transform = selected_transforms[0]
+
+    selected_policies = set(
+        select_many(
+            "Platform features & guardrails",
+            [
+                SelectOption(
+                    "generate_codeowners",
+                    "CODEOWNERS",
+                    "Auto-generate .github/CODEOWNERS from product owners",
+                    checked=True,
+                ),
+                SelectOption(
+                    "generate_dagster",
+                    "Dagster",
+                    "Generate Dagster assets & schedules (orchestration/)",
+                    checked=False,
+                ),
+                SelectOption(
+                    "generate_catalog",
+                    "Catalog",
+                    "Generate static lineage & contract docs (catalog/)",
+                    checked=False,
+                ),
+                SelectOption(
+                    "require_owner",
+                    "Require owner",
+                    "Require metadata.owner on every data product",
+                    checked=True,
+                ),
+                SelectOption(
+                    "require_domain_tag",
+                    "Require tags",
+                    "Require at least one metadata.tags entry per product",
+                    checked=True,
+                ),
+                SelectOption(
+                    "require_mart_contracts",
+                    "Mart contracts",
+                    "Require uniqueKey or notNull contracts on marts",
+                    checked=True,
+                ),
+            ],
+            console=out,
+        )
+    )
+
     return {
         "name": chosen_name,
         "prod_engine": chosen_engine,
-        "allowed_transforms": allowed_transforms,
+        "allowed_transforms": selected_transforms,
         "default_transform": default_transform,
-        "generate_codeowners": gen_codeowners,
+        "generate_codeowners": "generate_codeowners" in selected_policies,
+        "generate_dagster": "generate_dagster" in selected_policies,
+        "generate_catalog": "generate_catalog" in selected_policies,
+        "require_owner": "require_owner" in selected_policies,
+        "require_domain_tag": "require_domain_tag" in selected_policies,
+        "require_mart_contracts": "require_mart_contracts" in selected_policies,
     }
 
 

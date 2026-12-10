@@ -1,16 +1,32 @@
 from __future__ import annotations
 
+import io
 import json
+import os
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 
+import click
 import pytest
 import yaml
 from click.testing import CliRunner
+from rich.console import Console
 
 from dpf.cli import main
 from dpf.runner import collect_doctor_checks, run_product_dev
-from dpf.ux import EXIT_RUNTIME_ERROR, EXIT_VALIDATION_ERROR, should_prompt
+from dpf.ux import (
+    EXIT_RUNTIME_ERROR,
+    EXIT_VALIDATION_ERROR,
+    SelectOption,
+    _can_use_tui,
+    _open_key_reader,
+    _read_key_from_tty,
+    prompt_init_options,
+    select_many,
+    select_one,
+    should_prompt,
+)
 
 
 def test_should_prompt_logic(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -33,10 +49,15 @@ def test_interactive_init_and_add_prompts(tmp_path: Path, monkeypatch: pytest.Mo
 
     # Interactive init in fresh directory
     repo2 = tmp_path / "interactive_repo"
-    prompt_answers = iter(["custom-plat", "postgres", "sqlmesh"])
-    confirm_answers = iter([False])  # generate_codeowners = False
+    prompt_answers = iter(
+        [
+            "custom-plat",
+            "postgres",
+            "sqlmesh",
+            "require_owner,require_domain_tag,require_mart_contracts",
+        ]
+    )
     monkeypatch.setattr("dpf.ux.Prompt.ask", lambda *a, **kw: next(prompt_answers))
-    monkeypatch.setattr("dpf.ux.Confirm.ask", lambda *a, **kw: next(confirm_answers))
 
     res_init = runner.invoke(main, ["init", "--interactive", "--path", str(repo2)])
     assert res_init.exit_code == 0, res_init.output
@@ -328,3 +349,208 @@ def test_plugins_and_affected_output_formats(tmp_path: Path) -> None:
         res_comp = runner.invoke(main, ["completion", shell])
         assert res_comp.exit_code == 0, res_comp.output
         assert "_DPF_COMPLETE" in res_comp.output
+
+
+def test_tui_key_reader_and_tty_detection(monkeypatch: pytest.MonkeyPatch) -> None:
+    r_fd, w_fd = os.pipe()
+    try:
+        sequences = [
+            (b"\x1b[A", "UP"),
+            (b"\x1b[B", "DOWN"),
+            (b"\x1b[C", "RIGHT"),
+            (b"\x1b[D", "LEFT"),
+            (b"\x1b[Z", "UNKNOWN"),
+            (b"\x1bx", "ESC"),
+            (b"\x1b", "ESC"),
+            (b"\r", "ENTER"),
+            (b"\n", "ENTER"),
+            (b" ", "SPACE"),
+            (b"\x03", "CTRL_C"),
+            (b"k", "UP"),
+            (b"j", "DOWN"),
+            (b"a", "ALL"),
+            (b"z", "UNKNOWN"),
+        ]
+        for raw, expected in sequences:
+            os.write(w_fd, raw)
+            assert _read_key_from_tty(r_fd) == expected
+    finally:
+        os.close(r_fd)
+        os.close(w_fd)
+
+    # _can_use_tui branches
+    monkeypatch.setattr("dpf.ux.sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("dpf.ux.sys.stdout.isatty", lambda: True)
+    monkeypatch.setattr("dpf.ux.sys.stdin.fileno", lambda: 0)
+    assert _can_use_tui() is True
+
+    def _no_fileno() -> int:
+        raise OSError("no fd")
+
+    monkeypatch.setattr("dpf.ux.sys.stdin.fileno", _no_fileno)
+    assert _can_use_tui() is False
+
+    monkeypatch.setattr("dpf.ux.sys.stdin.isatty", lambda: False)
+    assert _can_use_tui() is False
+
+    monkeypatch.setattr("dpf.ux._TERMIOS", None)
+    assert _can_use_tui() is False
+
+
+def test_open_key_reader_restores_termios(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    class _FakeTermios:
+        TCSADRAIN = 1
+
+        @staticmethod
+        def tcgetattr(fd: int) -> list[int]:
+            calls.append(f"get:{fd}")
+            return [1, 2, 3]
+
+        @staticmethod
+        def tcsetattr(fd: int, when: int, attrs: list[int]) -> None:
+            calls.append(f"set:{fd}:{when}:{attrs}")
+
+    class _FakeTty:
+        @staticmethod
+        def setcbreak(fd: int) -> None:
+            calls.append(f"cbreak:{fd}")
+
+    monkeypatch.setattr("dpf.ux._TERMIOS", _FakeTermios)
+    monkeypatch.setattr("dpf.ux._TTY", _FakeTty)
+    monkeypatch.setattr("dpf.ux.sys.stdin.fileno", lambda: 7)
+    monkeypatch.setattr("dpf.ux._read_key_from_tty", lambda fd: "ENTER")
+
+    with _open_key_reader() as read_key:
+        assert read_key() == "ENTER"
+
+    assert calls == ["get:7", "cbreak:7", "set:7:1:[1, 2, 3]"]
+
+
+def test_select_one_and_select_many_tui_interactions(monkeypatch: pytest.MonkeyPatch) -> None:
+    buf = io.StringIO()
+    out = Console(file=buf, force_terminal=False)
+    opts = [
+        SelectOption("snowflake", "snowflake", "Snowflake"),
+        SelectOption("bigquery", "bigquery", "BigQuery"),
+        SelectOption("postgres", "postgres", "Postgres"),
+    ]
+
+    # Navigate DOWN, DOWN, UP, ignore UNKNOWN, ENTER -> bigquery
+    keys = iter(["DOWN", "DOWN", "UP", "UNKNOWN", "ENTER"])
+    chosen = select_one(
+        "Warehouse",
+        opts,
+        default="snowflake",
+        console=out,
+        key_reader=lambda: next(keys),
+    )
+    assert chosen == "bigquery"
+    assert "Warehouse: bigquery" in buf.getvalue()
+
+    # ESC aborts
+    with pytest.raises(click.Abort):
+        select_one("Warehouse", opts, console=out, key_reader=lambda: "ESC")
+
+    # select_many: toggle all on, toggle all off, hit ENTER below min_selected,
+    # move DOWN, SPACE to check second, UP, SPACE to check first, UNKNOWN, ENTER
+    cb_opts = [
+        SelectOption("sqlmesh", "sqlmesh", "SQLMesh", checked=True),
+        SelectOption("dbt", "dbt", "dbt-core", checked=False),
+    ]
+    cb_keys = iter(["ALL", "ALL", "ENTER", "DOWN", "SPACE", "UP", "SPACE", "UNKNOWN", "ENTER"])
+    chosen_many = select_many(
+        "Engines",
+        cb_opts,
+        min_selected=1,
+        console=out,
+        key_reader=lambda: next(cb_keys),
+    )
+    assert chosen_many == ["sqlmesh", "dbt"]
+
+    # SPACE unchecks already-selected item
+    cb_keys2 = iter(["SPACE", "DOWN", "SPACE", "ENTER"])
+    chosen_many2 = select_many(
+        "Engines",
+        cb_opts,
+        defaults=["sqlmesh"],
+        min_selected=1,
+        console=out,
+        key_reader=lambda: next(cb_keys2),
+    )
+    assert chosen_many2 == ["dbt"]
+
+    # Fallback validation: invalid choice, empty when min_selected=1, "none" when min_selected=0
+    fb_answers = iter(["invalid_opt", "none", "sqlmesh", "none"])
+    monkeypatch.setattr("dpf.ux.Prompt.ask", lambda *a, **kw: next(fb_answers))
+    monkeypatch.setattr("dpf.ux._can_use_tui", lambda: False)
+    assert select_many("Engines", cb_opts, min_selected=1, console=out) == ["sqlmesh"]
+    assert "Invalid choice(s): invalid_opt" in buf.getvalue()
+    assert "Select at least 1 option(s)." in buf.getvalue()
+    assert select_many("Optional", cb_opts, min_selected=0, console=out) == []
+
+
+def test_init_interactive_tui_mode_and_policy_checkboxes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = CliRunner()
+    repo = tmp_path / "tui_repo"
+
+    # Simulate real TTY mode via _can_use_tui + _open_key_reader
+    monkeypatch.setattr("dpf.ux._can_use_tui", lambda: True)
+    monkeypatch.setattr("dpf.ux.Prompt.ask", lambda *a, **kw: "tui-platform")
+
+    # 1. Prod engine: default snowflake -> DOWN -> bigquery -> ENTER
+    # 2. Transform engines: default [sqlmesh] -> DOWN -> SPACE (add dbt) -> ENTER
+    # 3. Default transform: default sqlmesh -> DOWN -> dbt -> ENTER
+    # 4. Platform features: [codeowners, _, _, require_owner, require_domain_tag, mart_contracts]
+    #    -> SPACE (uncheck codeowners) -> DOWN -> SPACE (check dagster)
+    #    -> DOWN -> SPACE (check catalog) -> ENTER
+    menu_scripts = iter(
+        [
+            iter(["DOWN", "ENTER"]),
+            iter(["DOWN", "SPACE", "ENTER"]),
+            iter(["DOWN", "ENTER"]),
+            iter(["SPACE", "DOWN", "SPACE", "DOWN", "SPACE", "ENTER"]),
+        ]
+    )
+
+    @contextmanager
+    def _fake_open_key_reader():
+        script = next(menu_scripts)
+        yield lambda: next(script)
+
+    monkeypatch.setattr("dpf.ux._open_key_reader", _fake_open_key_reader)
+
+    res = runner.invoke(main, ["init", "--interactive", "--path", str(repo)])
+    assert res.exit_code == 0, res.output
+
+    plat = yaml.safe_load((repo / "platform.yaml").read_text(encoding="utf-8"))
+    assert plat["metadata"]["name"] == "tui-platform"
+    assert plat["defaults"]["prodEngine"] == "bigquery"
+    assert plat["providers"]["transformation"] == {"allowed": ["sqlmesh", "dbt"], "default": "dbt"}
+    assert plat["policies"]["generateCodeowners"] is False
+    assert plat["policies"]["generateDagster"] is True
+    assert plat["policies"]["generateCatalog"] is True
+    assert (repo / "orchestration" / "dagster_definitions.py").is_file()
+    assert (repo / "catalog" / "catalog.yaml").is_file()
+
+    # Direct prompt_init_options test when transform_engine='both' and default not in selected
+    monkeypatch.setattr("dpf.ux._can_use_tui", lambda: False)
+    direct_answers = iter(["plat-d", "snowflake", "sqlmesh,dbt", "sqlmesh", "generate_codeowners"])
+    monkeypatch.setattr("dpf.ux.Prompt.ask", lambda *a, **kw: next(direct_answers))
+    opts = prompt_init_options("plat-d", "snowflake", transform_engine="both")
+    assert opts["allowed_transforms"] == ["sqlmesh", "dbt"]
+    assert opts["default_transform"] == "sqlmesh"
+
+    direct_answers2 = iter(["plat-e", "snowflake", "dbt", "generate_codeowners"])
+    monkeypatch.setattr("dpf.ux.Prompt.ask", lambda *a, **kw: next(direct_answers2))
+    opts2 = prompt_init_options("plat-e", "snowflake", allowed_transforms=["sqlmesh", "dbt"])
+    assert opts2["default_transform"] == "dbt"
+
+    direct_answers3 = iter(["plat-f", "snowflake", "dbt", "generate_codeowners"])
+    monkeypatch.setattr("dpf.ux.Prompt.ask", lambda *a, **kw: next(direct_answers3))
+    opts3 = prompt_init_options("plat-f", "snowflake", transform_engine="dbt")
+    assert opts3["allowed_transforms"] == ["dbt"]
+    assert opts3["default_transform"] == "dbt"

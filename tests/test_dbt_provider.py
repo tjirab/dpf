@@ -223,10 +223,16 @@ def test_init_onboarding_and_cli_flags_for_dbt(
 
     # 1. Interactive onboarding choosing "both" and defaulting to "dbt"
     repo_both = tmp_path / "both_repo"
-    init_prompts = iter(["acme-both", "snowflake", "both", "dbt"])
-    init_confirms = iter([True])
+    init_prompts = iter(
+        [
+            "acme-both",
+            "snowflake",
+            "sqlmesh,dbt",
+            "dbt",
+            "generate_codeowners,require_owner,require_domain_tag,require_mart_contracts",
+        ]
+    )
     monkeypatch.setattr("dpf.ux.Prompt.ask", lambda *a, **kw: next(init_prompts))
-    monkeypatch.setattr("dpf.ux.Confirm.ask", lambda *a, **kw: next(init_confirms))
 
     res_init = runner.invoke(main, ["init", "--interactive", "--path", str(repo_both)])
     assert res_init.exit_code == 0, res_init.output

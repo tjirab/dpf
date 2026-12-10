@@ -236,7 +236,7 @@ def init(
     if platform_path.exists():
         raise click.ClickException(f"{platform_path} already exists.")
 
-    gen_codeowners = True
+    policy_overrides: dict[str, bool] = {}
     if transform_engine == "both":
         default_transform = "sqlmesh"
         allowed_transforms = ["sqlmesh", "dbt"]
@@ -253,14 +253,26 @@ def init(
         opts = prompt_init_options(
             name,
             prod_engine,
-            transform_engine="both" if len(allowed_transforms) > 1 else default_transform,
+            transform_engine=default_transform,
+            allowed_transforms=allowed_transforms,
             console=console,
         )
         name = opts["name"]
         prod_engine = opts["prod_engine"]
         allowed_transforms = opts["allowed_transforms"]
         default_transform = opts["default_transform"]
-        gen_codeowners = opts["generate_codeowners"]
+        policy_overrides = {
+            key: opts[key]
+            for key in (
+                "generate_codeowners",
+                "generate_dagster",
+                "generate_catalog",
+                "require_owner",
+                "require_domain_tag",
+                "require_mart_contracts",
+            )
+            if key in opts
+        }
 
     config = PlatformConfig(
         metadata=PlatformMetadata(name=name),
@@ -271,7 +283,7 @@ def init(
                 default=default_transform,
             )
         ),
-        policies=PlatformPolicies(generate_codeowners=gen_codeowners),
+        policies=PlatformPolicies(**policy_overrides),
     )
     payload = config.model_dump(by_alias=True)
     platform_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
