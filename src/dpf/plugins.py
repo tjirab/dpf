@@ -7,6 +7,7 @@ from importlib import metadata
 
 from dpf.ir import ProductCapabilityProvider, WorkspaceCapabilityProvider
 from dpf.providers.bi import StreamlitBiProvider
+from dpf.providers.dbt import DbtTransformationProvider
 from dpf.providers.dlt import DltExportProvider, DltIngestionProvider
 from dpf.providers.extensions import CatalogWorkspaceProvider, DagsterWorkspaceProvider
 from dpf.providers.sqlmesh import SqlmeshTransformationProvider
@@ -37,7 +38,10 @@ class DiscoveredPlugin:
 def _builtin_product_providers() -> dict[str, list[ProductCapabilityProvider]]:
     return {
         INGESTION_GROUP: [DltIngestionProvider()],
-        TRANSFORMATION_GROUP: [SqlmeshTransformationProvider()],
+        TRANSFORMATION_GROUP: [
+            SqlmeshTransformationProvider(),
+            DbtTransformationProvider(),
+        ],
         EXPORT_GROUP: [DltExportProvider()],
         BI_GROUP: [StreamlitBiProvider()],
     }

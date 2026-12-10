@@ -1,0 +1,22 @@
+version: 2
+
+{% if marts %}
+models:
+{% for mart in marts %}
+  - name: {{ mart.name }}
+{% if mart.columns %}
+    columns:
+{% for col in mart.columns %}
+      - name: {{ col.name }}
+{% if col.tests %}
+        data_tests:
+{% for test in col.tests %}
+          - {{ test }}
+{% endfor %}
+{% endif %}
+{% endfor %}
+{% endif %}
+{% endfor %}
+{% else %}
+models: []
+{% endif %}

@@ -37,7 +37,10 @@ class CoreWorkspaceProvider:
                 if caps.ingestion is not None or caps.export is not None:
                     prod_deps.append(f"dlt[{prod_extra}]>=1.4.0")
                 if caps.transformation is not None:
-                    prod_deps.append(f"sqlmesh[{prod_extra}]>=0.140.0")
+                    if caps.transformation.provider == "dbt":
+                        prod_deps.append(f"dbt-{prod_extra}>=1.8.0")
+                    elif caps.transformation.provider == "sqlmesh":
+                        prod_deps.append(f"sqlmesh[{prod_extra}]>=0.140.0")
 
             files.append(
                 FileSpec(
@@ -113,6 +116,9 @@ class GitHubActionsWorkspaceProvider:
                         schedule=schedule,
                         has_ingestion=caps.ingestion is not None,
                         has_transformation=caps.transformation is not None,
+                        transformation_provider=(
+                            caps.transformation.provider if caps.transformation else None
+                        ),
                         has_export=caps.export is not None,
                     ),
                     ownership=FileOwnership.MANAGED,

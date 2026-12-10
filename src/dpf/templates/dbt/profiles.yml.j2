@@ -1,0 +1,44 @@
+{{ slug }}:
+  target: "{{ "{{" }} env_var('DPF_ENV', 'local') {{ "}}" }}"
+  outputs:
+    local:
+      type: duckdb
+      path: "{{ "{{" }} env_var('DPF_LOCAL_DUCKDB_PATH', '../local_data/warehouse.duckdb') {{ "}}" }}"
+      schema: {{ slug }}
+      threads: 4
+{% if prod_engine == "snowflake" %}
+    prod:
+      type: snowflake
+      account: "{{ "{{" }} env_var('DPF_SNOWFLAKE_ACCOUNT', '') {{ "}}" }}"
+      user: "{{ "{{" }} env_var('DPF_SNOWFLAKE_USER', '') {{ "}}" }}"
+      password: "{{ "{{" }} env_var('DPF_SNOWFLAKE_PASSWORD', '') {{ "}}" }}"
+      role: "{{ "{{" }} env_var('DPF_SNOWFLAKE_ROLE', '') {{ "}}" }}"
+      database: "{{ "{{" }} env_var('DPF_SNOWFLAKE_DATABASE', '') {{ "}}" }}"
+      warehouse: "{{ "{{" }} env_var('DPF_SNOWFLAKE_WAREHOUSE', '') {{ "}}" }}"
+      schema: {{ slug }}
+      threads: 4
+{% elif prod_engine == "bigquery" %}
+    prod:
+      type: bigquery
+      method: "{{ "{{" }} env_var('DPF_BQ_METHOD', 'oauth') {{ "}}" }}"
+      project: "{{ "{{" }} env_var('DPF_BQ_PROJECT', '') {{ "}}" }}"
+      dataset: {{ slug }}
+      location: "{{ "{{" }} env_var('DPF_BQ_LOCATION', 'US') {{ "}}" }}"
+      threads: 4
+{% elif prod_engine == "postgres" %}
+    prod:
+      type: postgres
+      host: "{{ "{{" }} env_var('DPF_PG_HOST', 'localhost') {{ "}}" }}"
+      port: "{{ "{{" }} env_var('DPF_PG_PORT', 5432) | as_number {{ "}}" }}"
+      user: "{{ "{{" }} env_var('DPF_PG_USER', '') {{ "}}" }}"
+      password: "{{ "{{" }} env_var('DPF_PG_PASSWORD', '') {{ "}}" }}"
+      dbname: "{{ "{{" }} env_var('DPF_PG_DATABASE', '') {{ "}}" }}"
+      schema: {{ slug }}
+      threads: 4
+{% elif prod_engine == "motherduck" %}
+    prod:
+      type: duckdb
+      path: "{{ "{{" }} env_var('DPF_MOTHERDUCK_DATABASE', 'md:analytics') {{ "}}" }}"
+      schema: {{ slug }}
+      threads: 4
+{% endif %}

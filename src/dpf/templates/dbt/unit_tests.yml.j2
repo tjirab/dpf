@@ -1,0 +1,26 @@
+version: 2
+
+unit_tests:
+{% for ut in unit_tests %}
+  - name: test_{{ ut.mart_name }}
+    model: {{ ut.mart_name }}
+    given:
+      - input: {{ ut.input_expr }}
+        rows:
+{% for col, val in ut.row.items() %}
+{% if loop.first %}
+          - {{ col }}: {{ val }}
+{% else %}
+            {{ col }}: {{ val }}
+{% endif %}
+{% endfor %}
+    expect:
+      rows:
+{% for col, val in ut.row.items() %}
+{% if loop.first %}
+        - {{ col }}: {{ val }}
+{% else %}
+          {{ col }}: {{ val }}
+{% endif %}
+{% endfor %}
+{% endfor %}

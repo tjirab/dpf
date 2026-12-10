@@ -1,0 +1,5 @@
+SELECT
+  {{ columns | join(", ") }}
+FROM {{ "{{" }} ref('{{ mart_name }}') {{ "}}" }}
+GROUP BY {{ columns | join(", ") }}
+HAVING COUNT(*) > 1

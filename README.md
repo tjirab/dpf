@@ -2,13 +2,13 @@
 
 An open-source, **Projen-style Data Product Factory** for Data Platform Teams.
 
-Instead of wrapping data tools in a leaky runtime abstraction, `dpf` compiles declarative `platform.yaml` guardrails and `data-product.yaml` specs into **native, ejectable configurations** for `dlt`, `SQLMesh`, `DuckDB`, `uv`, and GitHub Actions inside a single monorepo.
+Instead of wrapping data tools in a leaky runtime abstraction, `dpf` compiles declarative `platform.yaml` guardrails and `data-product.yaml` specs into **native, ejectable configurations** for `dlt`, `SQLMesh`, `dbt-core`, `DuckDB`, `uv`, and GitHub Actions inside a single monorepo.
 
 ---
 
 ## Why Synthesize Instead of Wrap?
 
-- **Zero runtime lock-in:** Your pipelines execute with standard `dlt` and `sqlmesh` CLIs directly. Run `dpf eject <domain>/<name>` anytime to disconnect a product cleanly.
+- **Zero runtime lock-in:** Your pipelines execute with standard `dlt`, `sqlmesh`, and `dbt` CLIs directly. Run `dpf eject <domain>/<name>` anytime to disconnect a product cleanly.
 - **Two-persona split:** Platform teams own `platform.yaml` (approved providers, `prodEngine`, policies, CI). Domain devs own `data-product.yaml` and their SQL/Python models.
 - **Day-2+ lifecycle:** SHA-256 drift detection (`dpf check`), fleet-wide policy/CI upgrades (`dpf sync`), DuckDB schema capture (`dpf dev`), and PR affected-product detection (`dpf affected`).
 
@@ -20,9 +20,9 @@ Instead of wrapping data tools in a leaky runtime abstraction, `dpf` compiles de
 # Install dpf
 uv tool install /path/to/dpf
 
-# 1. Initialize a platform monorepo
+# 1. Initialize a platform monorepo (interactive onboarding or flags)
 mkdir my-data-platform && cd my-data-platform
-dpf init acme-platform --prod-engine snowflake
+dpf init acme-platform --prod-engine snowflake --transform-engine sqlmesh
 
 # 2. Add a data product (ingest + transform + export)
 dpf add billing/invoices --owner team-billing@acme.com
@@ -45,7 +45,7 @@ dpf check
 | `dpf add <domain>/<name>` | Create `data-product.yaml` and synthesize product + workspace files. |
 | `dpf sync [--dry-run] [--prune]` | Two-pass synthesis across `platform.yaml` and all managed `data-product.yaml` files; `--prune` removes orphaned managed files. |
 | `dpf check [--strict]` | Validate schemas, platform policies, mart contracts, SHA-256 managed-file checksums, and warn on orphaned managed files. |
-| `dpf dev <domain>/<name>` | Run local DuckDB `ingest` -> schema capture -> `sqlmesh test` & `plan` -> `export`. |
+| `dpf dev <domain>/<name>` | Run local DuckDB `ingest` -> schema capture -> `sqlmesh`/`dbt` -> `export`. |
 | `dpf capture-schema <domain>/<name>` | Snapshot DuckDB raw tables into `schemas/raw.yaml` and re-sync `external_models.yaml`. |
 | `dpf affected [--json]` | Detect `<domain>/<name>` products impacted by git diff or `--changed-file`. |
 | `dpf eject <domain>/<name>` | Strip managed headers and set `managed: false` so the product becomes standalone. |

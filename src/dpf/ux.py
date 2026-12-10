@@ -244,16 +244,126 @@ def build_status_rows(
     return rows
 
 
-def prompt_init_options(name: str, prod_engine: str) -> tuple[str, str, bool]:
-    """Interactively prompt for `dpf init` configuration."""
+def normalize_transform_engine(value: str) -> str:
+    """Normalize CLI/user transformation engine alias ('dbt-core' -> 'dbt')."""
+    cleaned = value.strip().lower()
+    return "dbt" if cleaned == "dbt-core" else cleaned
+
+
+def _render_choice_table(
+    console: Console, title: str, options: list[tuple[str, str]]
+) -> None:
+    table = _make_table(title, [("Option", True), ("Description", False)])
+    for opt, desc in options:
+        table.add_row(opt, desc)
+    console.print(table)
+
+
+def render_init_onboarding(console: Console) -> None:
+    """Display a welcoming onboarding banner for `dpf init`."""
+    body = (
+        "Bootstrap a declarative data platform monorepo ([bold]platform.yaml[/bold]).\n"
+        "• Local dev & CI run fast on [cyan]DuckDB[/cyan] via [bold]dpf dev[/bold]\n"
+        "• Platform teams pick the production warehouse, transformation engine, and guardrails"
+    )
+    console.print(
+        Panel(
+            body,
+            title="Welcome to Data Product Factory (dpf)",
+            border_style="cyan",
+            expand=False,
+        )
+    )
+
+
+def render_init_next_steps(
+    console: Console,
+    platform_name: str,
+    prod_engine: str,
+    default_transform: str,
+    allowed_transforms: list[str],
+) -> None:
+    """Display platform summary and recommended next commands after `dpf init`."""
+    allowed_str = ", ".join(allowed_transforms)
+    body = (
+        f"[bold]Platform:[/bold] {platform_name}\n"
+        f"[bold]Production engine:[/bold] {prod_engine}\n"
+        f"[bold]Transformation engine:[/bold] {default_transform} (allowed: {allowed_str})\n\n"
+        "[bold]Next steps:[/bold]\n"
+        "  1. [cyan]dpf add billing/invoices[/cyan]  — create your first data product\n"
+        "  2. [cyan]uv sync[/cyan]                   — install shared workspace dependencies\n"
+        "  3. [cyan]dpf dev billing/invoices[/cyan]  "
+        "— run local DuckDB ingest -> transform -> export\n"
+        "  4. [cyan]dpf check[/cyan]                 — verify policies, contracts & drift"
+    )
+    console.print(Panel(body, title="Platform initialized", border_style="green", expand=False))
+
+
+def prompt_init_options(
+    name: str,
+    prod_engine: str,
+    transform_engine: str = "sqlmesh",
+    *,
+    console: Console | None = None,
+) -> dict[str, Any]:
+    """Interactively guide platform teams through `dpf init` configuration."""
+    out = console or Console()
+    render_init_onboarding(out)
+
     chosen_name = Prompt.ask("Platform name", default=name)
+
+    _render_choice_table(
+        out,
+        "Production warehouse engines",
+        [
+            ("snowflake", "Snowflake cloud data warehouse"),
+            ("bigquery", "Google Cloud BigQuery"),
+            ("postgres", "PostgreSQL (managed or self-hosted)"),
+            ("motherduck", "Serverless cloud DuckDB via MotherDuck"),
+        ],
+    )
     chosen_engine = Prompt.ask(
         "Production warehouse engine",
         choices=["snowflake", "bigquery", "postgres", "motherduck"],
         default=prod_engine,
     )
+
+    _render_choice_table(
+        out,
+        "Transformation engines",
+        [
+            ("sqlmesh", "SQLMesh — semantic SQL models, unit tests, audits & virtual envs"),
+            ("dbt", "dbt-core — standard dbt SQL models, schema/data tests & dbt-duckdb"),
+            ("both", "Allow both sqlmesh and dbt across products (choose default next)"),
+        ],
+    )
+    default_t_choice = (
+        "both" if transform_engine == "both" else normalize_transform_engine(transform_engine)
+    )
+    chosen_transform = Prompt.ask(
+        "Transformation engine",
+        choices=["sqlmesh", "dbt", "both"],
+        default=default_t_choice,
+    )
+    if chosen_transform == "both":
+        default_transform = Prompt.ask(
+            "Default transformation engine for new products",
+            choices=["sqlmesh", "dbt"],
+            default="sqlmesh",
+        )
+        allowed_transforms = ["sqlmesh", "dbt"]
+    else:
+        default_transform = chosen_transform
+        allowed_transforms = [chosen_transform]
+
     gen_codeowners = Confirm.ask("Generate .github/CODEOWNERS automatically?", default=True)
-    return chosen_name, chosen_engine, gen_codeowners
+    return {
+        "name": chosen_name,
+        "prod_engine": chosen_engine,
+        "allowed_transforms": allowed_transforms,
+        "default_transform": default_transform,
+        "generate_codeowners": gen_codeowners,
+    }
 
 
 def prompt_add_options(
@@ -263,6 +373,9 @@ def prompt_add_options(
     ingest: bool,
     transform: bool,
     with_export: bool,
+    *,
+    allowed_transforms: list[str] | None = None,
+    default_transform: str = "sqlmesh",
 ) -> dict[str, Any]:
     """Interactively prompt for `dpf add` configuration."""
     chosen_product = product or ""
@@ -289,7 +402,20 @@ def prompt_add_options(
         sched_val = Prompt.ask("Cron schedule (blank for none)", default="0 * * * *")
         schedule = sched_val.strip() or None
 
-    enable_transform = Confirm.ask("Enable transformation capability (SQLMesh)?", default=transform)
+    allowed = allowed_transforms or ["sqlmesh"]
+    default_engine = default_transform if default_transform in allowed else allowed[0]
+    engine_label = allowed[0] if len(allowed) == 1 else "/".join(allowed)
+    enable_transform = Confirm.ask(
+        f"Enable transformation capability ({engine_label})?", default=transform
+    )
+    chosen_transform = default_engine
+    if enable_transform and len(allowed) > 1:
+        chosen_transform = Prompt.ask(
+            "Transformation engine",
+            choices=allowed,
+            default=default_engine,
+        )
+
     enable_export = Confirm.ask("Enable export capability (dlt)?", default=with_export)
 
     return {
@@ -302,5 +428,6 @@ def prompt_add_options(
         "resources": resources,
         "schedule": schedule,
         "transform": enable_transform,
+        "transform_provider": chosen_transform,
         "export": enable_export,
     }

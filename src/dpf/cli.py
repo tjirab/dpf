@@ -20,6 +20,8 @@ from dpf.models import (
     PlatformDefaults,
     PlatformMetadata,
     PlatformPolicies,
+    PlatformProviders,
+    ProviderPolicy,
     discover_products,
     load_platform_config,
 )
@@ -48,12 +50,14 @@ from dpf.ux import (
     build_status_rows,
     emit_json,
     emit_txt,
+    normalize_transform_engine,
     prompt_add_options,
     prompt_init_options,
     render_affected_table,
     render_diff,
     render_doctor_table,
     render_error_panel,
+    render_init_next_steps,
     render_plugins_table,
     render_status_table,
     render_sync_table,
@@ -199,6 +203,20 @@ def main() -> None:
     show_default=True,
 )
 @click.option(
+    "--transform-engine",
+    type=click.Choice(["sqlmesh", "dbt", "dbt-core", "both"]),
+    default="sqlmesh",
+    show_default=True,
+    help="Default transformation engine ('sqlmesh', 'dbt'/'dbt-core', or 'both').",
+)
+@click.option(
+    "--allow-transform-engine",
+    "allow_transform_engines",
+    type=click.Choice(["sqlmesh", "dbt", "dbt-core"]),
+    multiple=True,
+    help="Additional transformation engines to allow in platform.yaml.",
+)
+@click.option(
     "--interactive/--non-interactive",
     default=None,
     help="Force or disable interactive prompts.",
@@ -207,6 +225,8 @@ def init(
     name: str,
     target_dir: Path,
     prod_engine: str,
+    transform_engine: str,
+    allow_transform_engines: tuple[str, ...],
     interactive: bool | None,
 ) -> None:
     """Initialize a new dpf monorepo with platform.yaml, uv workspace, and base CI."""
@@ -217,18 +237,47 @@ def init(
         raise click.ClickException(f"{platform_path} already exists.")
 
     gen_codeowners = True
+    if transform_engine == "both":
+        default_transform = "sqlmesh"
+        allowed_transforms = ["sqlmesh", "dbt"]
+    else:
+        default_transform = normalize_transform_engine(transform_engine)
+        allowed_transforms = [default_transform]
+
+    for extra in allow_transform_engines:
+        norm = normalize_transform_engine(extra)
+        if norm not in allowed_transforms:
+            allowed_transforms.append(norm)
+
     if should_prompt(interactive):
-        name, prod_engine, gen_codeowners = prompt_init_options(name, prod_engine)
+        opts = prompt_init_options(
+            name,
+            prod_engine,
+            transform_engine="both" if len(allowed_transforms) > 1 else default_transform,
+            console=console,
+        )
+        name = opts["name"]
+        prod_engine = opts["prod_engine"]
+        allowed_transforms = opts["allowed_transforms"]
+        default_transform = opts["default_transform"]
+        gen_codeowners = opts["generate_codeowners"]
 
     config = PlatformConfig(
         metadata=PlatformMetadata(name=name),
         defaults=PlatformDefaults(prod_engine=prod_engine),  # type: ignore[arg-type]
+        providers=PlatformProviders(
+            transformation=ProviderPolicy(
+                allowed=allowed_transforms,
+                default=default_transform,
+            )
+        ),
         policies=PlatformPolicies(generate_codeowners=gen_codeowners),
     )
     payload = config.model_dump(by_alias=True)
     platform_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
     console.print(f"Created {platform_path.relative_to(root)}")
     _run_sync(root)
+    render_init_next_steps(console, name, prod_engine, default_transform, allowed_transforms)
 
 
 @main.command()
@@ -238,6 +287,12 @@ def init(
 @click.option("--tag", "tags", multiple=True, default=("core",))
 @click.option("--ingest/--no-ingest", default=True, show_default=True)
 @click.option("--transform/--no-transform", default=True, show_default=True)
+@click.option(
+    "--transform-engine",
+    type=click.Choice(["sqlmesh", "dbt", "dbt-core"]),
+    default=None,
+    help="Transformation engine (defaults to platform.yaml providers.transformation.default).",
+)
 @click.option("--export/--no-export", "with_export", default=True, show_default=True)
 @click.option("--sync/--no-sync", "do_sync", default=True, show_default=True)
 @click.option(
@@ -252,6 +307,7 @@ def add(
     tags: tuple[str, ...],
     ingest: bool,
     transform: bool,
+    transform_engine: str | None,
     with_export: bool,
     do_sync: bool,
     interactive: bool | None,
@@ -263,12 +319,37 @@ def add(
     schedule: str | None = "0 * * * *"
     chosen_tags = list(tags)
 
+    root = root_dir.resolve()
+    allowed_transforms = ["sqlmesh"]
+    default_transform = "sqlmesh"
+    try:
+        platform = load_platform_config(root)
+        allowed_transforms = list(platform.providers.transformation.allowed)
+        default_transform = platform.providers.transformation.default
+    except FileNotFoundError:
+        platform = None
+
+    chosen_transform_provider = (
+        normalize_transform_engine(transform_engine)
+        if transform_engine is not None
+        else default_transform
+    )
+
     if should_prompt(interactive) or product is None:
         if not should_prompt(interactive) and product is None:
             raise click.ClickException(
                 "Missing argument 'PRODUCT' (<domain>/<name>) in non-interactive mode."
             )
-        opts = prompt_add_options(product, owner, tags, ingest, transform, with_export)
+        opts = prompt_add_options(
+            product,
+            owner,
+            tags,
+            ingest,
+            transform,
+            with_export,
+            allowed_transforms=allowed_transforms,
+            default_transform=chosen_transform_provider,
+        )
         product = opts["product"]
         owner = opts["owner"]
         chosen_tags = opts["tags"]
@@ -278,6 +359,7 @@ def add(
         resources = opts["resources"]
         schedule = opts["schedule"]
         transform = opts["transform"]
+        chosen_transform_provider = opts["transform_provider"]
         with_export = opts["export"]
 
     assert product is not None
@@ -290,8 +372,8 @@ def add(
             "Select at least one capability (--ingest/--transform/--export)."
         )
 
-    root = root_dir.resolve()
-    load_platform_config(root)
+    if platform is None:
+        load_platform_config(root)
 
     product_dir = root / "products" / domain / name
     manifest_path = product_dir / "data-product.yaml"
@@ -315,9 +397,8 @@ def add(
         capabilities["ingestion"] = ing_cfg
     if transform:
         mart_name = f"mart_{name}"
-        capabilities["transformation"] = {
-            "provider": "sqlmesh",
-            "dialect": "duckdb",
+        transform_cfg: dict[str, Any] = {
+            "provider": chosen_transform_provider,
             "marts": [
                 {
                     "name": mart_name,
@@ -328,6 +409,9 @@ def add(
                 }
             ],
         }
+        if chosen_transform_provider == "sqlmesh":
+            transform_cfg["dialect"] = "duckdb"
+        capabilities["transformation"] = transform_cfg
     if with_export:
         mart_name = f"mart_{name}"
         capabilities["export"] = {
@@ -579,7 +663,7 @@ def doctor(root_dir: Path, output_format: OutputFormat) -> None:
     show_default=True,
     help="Snapshot dlt DuckDB schema into schemas/raw.yaml and re-sync external_models.yaml.",
 )
-@click.option("--test-only", is_flag=True, help="Run SQLMesh unit tests only.")
+@click.option("--test-only", is_flag=True, help="Run transformation tests only.")
 @click.option("--verbose", is_flag=True, help="Stream raw subprocess output directly.")
 def dev(
     product: str,
@@ -590,7 +674,7 @@ def dev(
     test_only: bool,
     verbose: bool,
 ) -> None:
-    """Run local DuckDB ingest -> schema capture -> SQLMesh -> export for <domain>/<name>."""
+    """Run local DuckDB ingest -> schema capture -> transform -> export for <domain>/<name>."""
     root = root_dir.resolve()
 
     def _on_start(idx: int, total: int, name: str) -> None:

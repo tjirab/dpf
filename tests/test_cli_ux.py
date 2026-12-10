@@ -33,16 +33,19 @@ def test_interactive_init_and_add_prompts(tmp_path: Path, monkeypatch: pytest.Mo
 
     # Interactive init in fresh directory
     repo2 = tmp_path / "interactive_repo"
-    prompt_answers = iter(["custom-plat", "postgres"])
+    prompt_answers = iter(["custom-plat", "postgres", "sqlmesh"])
     confirm_answers = iter([False])  # generate_codeowners = False
     monkeypatch.setattr("dpf.ux.Prompt.ask", lambda *a, **kw: next(prompt_answers))
     monkeypatch.setattr("dpf.ux.Confirm.ask", lambda *a, **kw: next(confirm_answers))
 
     res_init = runner.invoke(main, ["init", "--interactive", "--path", str(repo2)])
     assert res_init.exit_code == 0, res_init.output
+    assert "Welcome to Data Product Factory" in res_init.output
+    assert "Platform initialized" in res_init.output
     plat = yaml.safe_load((repo2 / "platform.yaml").read_text(encoding="utf-8"))
     assert plat["metadata"]["name"] == "custom-plat"
     assert plat["defaults"]["prodEngine"] == "postgres"
+    assert plat["providers"]["transformation"] == {"allowed": ["sqlmesh"], "default": "sqlmesh"}
     assert plat["policies"]["generateCodeowners"] is False
 
     # Interactive add with verified source

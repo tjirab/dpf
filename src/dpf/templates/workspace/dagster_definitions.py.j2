@@ -19,10 +19,24 @@ def _run_product_pipeline(spec: dict[str, Any]) -> None:
     if spec["has_ingestion"]:
         subprocess.run(["python", str(product_dir / "ingest" / "pipeline.py")], check=True)
     if spec["has_transformation"]:
-        subprocess.run(
-            ["sqlmesh", "-p", str(product_dir / "transform"), "plan", "--no-prompts", "--auto-apply"],
-            check=True,
-        )
+        if spec.get("transformation_provider") == "dbt":
+            subprocess.run(
+                [
+                    "dbt",
+                    "build",
+                    "--project-dir",
+                    ".",
+                    "--profiles-dir",
+                    ".",
+                ],
+                cwd=str(product_dir / "transform"),
+                check=True,
+            )
+        else:
+            subprocess.run(
+                ["sqlmesh", "-p", str(product_dir / "transform"), "plan", "--no-prompts", "--auto-apply"],
+                check=True,
+            )
     if spec["has_export"]:
         subprocess.run(["python", str(product_dir / "export" / "pipeline.py")], check=True)
 
