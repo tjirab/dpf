@@ -105,6 +105,7 @@ class DltExportProvider:
                     schema_name=dp.slug,
                     slug=dp.slug,
                     qualified_id=dp.qualified_id,
+                    prod_engine=platform.defaults.prod_engine,
                 ),
                 ownership=FileOwnership.MANAGED,
             ),

@@ -8,10 +8,14 @@ dependencies = [
     "{{ dep }}",
 {% endfor %}
 ]
-{% if prod_extra %}
+{% if prod_deps %}
 
 [project.optional-dependencies]
-prod = ["sqlmesh[{{ prod_extra }}]>=0.140.0"]
+prod = [
+{% for dep in prod_deps %}
+    "{{ dep }}",
+{% endfor %}
+]
 {% endif %}
 
 [tool.uv]

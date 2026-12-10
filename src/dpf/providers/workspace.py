@@ -31,6 +31,14 @@ class CoreWorkspaceProvider:
             if not product.manifest.managed:
                 continue
 
+            prod_deps: list[str] = []
+            if prod_extra is not None:
+                caps = product.manifest.capabilities
+                if caps.ingestion is not None or caps.export is not None:
+                    prod_deps.append(f"dlt[{prod_extra}]>=1.4.0")
+                if caps.transformation is not None:
+                    prod_deps.append(f"sqlmesh[{prod_extra}]>=0.140.0")
+
             files.append(
                 FileSpec(
                     relative_path=product.product_path / "pyproject.toml",
@@ -40,9 +48,7 @@ class CoreWorkspaceProvider:
                         qualified_id=product.manifest.qualified_id,
                         python_version=platform.defaults.python,
                         dependencies=product.dependencies,
-                        prod_extra=prod_extra
-                        if product.manifest.capabilities.transformation is not None
-                        else None,
+                        prod_deps=prod_deps,
                     ),
                     ownership=FileOwnership.MANAGED,
                 )
