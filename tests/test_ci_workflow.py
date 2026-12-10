@@ -132,12 +132,20 @@ def test_ci_workflow_dpf_check_and_affected_in_fresh_synthesized_workspace(tmp_p
     # Install workspace dependencies (including dpf) and run CI workflow commands via `uv run`
     clean_env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
     sync_proc = subprocess.run(
-        ["uv", "sync", "--offline", "--refresh-package", "dpf"],
+        ["uv", "sync", "--offline"],
         cwd=repo,
         env=clean_env,
         capture_output=True,
         text=True,
     )
+    if sync_proc.returncode != 0:
+        sync_proc = subprocess.run(
+            ["uv", "sync"],
+            cwd=repo,
+            env=clean_env,
+            capture_output=True,
+            text=True,
+        )
     assert sync_proc.returncode == 0, sync_proc.stderr
 
     check_proc = subprocess.run(

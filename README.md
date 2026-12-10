@@ -43,8 +43,8 @@ dpf check
 | :--- | :--- |
 | `dpf init [NAME]` | Bootstrap `platform.yaml`, `uv` workspace, `.gitignore`, and `.github/workflows/dpf-check.yml`. |
 | `dpf add <domain>/<name>` | Create `data-product.yaml` and synthesize product + workspace files. |
-| `dpf sync [--dry-run]` | Two-pass synthesis across `platform.yaml` and all managed `data-product.yaml` files. |
-| `dpf check` | Validate schemas, platform policies, mart contracts, and SHA-256 managed-file checksums. |
+| `dpf sync [--dry-run] [--prune]` | Two-pass synthesis across `platform.yaml` and all managed `data-product.yaml` files; `--prune` removes orphaned managed files. |
+| `dpf check [--strict]` | Validate schemas, platform policies, mart contracts, SHA-256 managed-file checksums, and warn on orphaned managed files. |
 | `dpf dev <domain>/<name>` | Run local DuckDB `ingest` -> schema capture -> `sqlmesh test` & `plan` -> `export`. |
 | `dpf capture-schema <domain>/<name>` | Snapshot DuckDB raw tables into `schemas/raw.yaml` and re-sync `external_models.yaml`. |
 | `dpf affected [--json]` | Detect `<domain>/<name>` products impacted by git diff or `--changed-file`. |
