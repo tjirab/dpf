@@ -246,6 +246,14 @@ def main() -> None:
     help="Additional transformation engines to allow in platform.yaml.",
 )
 @click.option(
+    "--dpf-version",
+    default=None,
+    help=(
+        "Optional dpf dependency specifier (PEP 508, version, git/file URL, or local path) "
+        "for root [dependency-groups].dev."
+    ),
+)
+@click.option(
     "--interactive/--non-interactive",
     default=None,
     help="Force or disable interactive prompts.",
@@ -256,6 +264,7 @@ def init(
     prod_engine: str,
     transform_engine: str,
     allow_transform_engines: tuple[str, ...],
+    dpf_version: str | None,
     interactive: bool | None,
 ) -> None:
     """Initialize a new dpf monorepo with platform.yaml, uv workspace, and base CI."""
@@ -305,7 +314,7 @@ def init(
 
     config = PlatformConfig(
         metadata=PlatformMetadata(name=name),
-        defaults=PlatformDefaults(prod_engine=prod_engine),  # type: ignore[arg-type]
+        defaults=PlatformDefaults(prod_engine=prod_engine, dpf_version=dpf_version),  # type: ignore[arg-type]
         providers=PlatformProviders(
             transformation=ProviderPolicy(
                 allowed=allowed_transforms,

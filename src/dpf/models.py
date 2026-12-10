@@ -9,8 +9,6 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from dpf import __version__
-
 ProdEngine = Literal["snowflake", "bigquery", "postgres", "motherduck"]
 _DPF_SPEC_RE = re.compile(r"^dpf(?:\s|$|[<>=!~@\[])", re.IGNORECASE)
 _VERSION_OP_RE = re.compile(r"^(?:>=|<=|==|!=|~=|===|>|<)")
@@ -42,7 +40,7 @@ class PlatformDefaults(_StrictModel):
     package_manager: Literal["uv"] = Field(default="uv", alias="packageManager")
     local_engine: Literal["duckdb"] = Field(default="duckdb", alias="localEngine")
     prod_engine: ProdEngine = Field(default="snowflake", alias="prodEngine")
-    dpf_version: str | None = Field(default=f">={__version__}", alias="dpfVersion")
+    dpf_version: str | None = Field(default=None, alias="dpfVersion")
 
     @field_validator("dpf_version")
     @classmethod

@@ -92,7 +92,7 @@ Located at the monorepo root, `platform.yaml` defines platform-wide defaults, pr
 - **`defaults`**:
   - `python` (default `"3.12"`), `packageManager` (`"uv"`), `localEngine` (`"duckdb"`).
   - `prodEngine`: `"snowflake" | "bigquery" | "postgres" | "motherduck"`.
-  - `dpfVersion`: PEP 508 specifier, version, VCS/file URL, or local path included in root `[dependency-groups].dev` (or `null` to omit).
+  - `dpfVersion`: Optional PEP 508 specifier, version, VCS/file URL, or local path included in root `[dependency-groups].dev` (defaults to `null`, omitting `dpf` from dev deps and installing the CLI in CI via `uv tool install`).
 - **`providers`**: `allowed` list and `default` provider name for `ingestion`, `transformation`, and `export`.
 - **`policies`**:
   - `requireOwner`, `requireDomainTag`, `enforceManagedCheckInCI`, `requireMartContracts`, `generateCodeowners`, and optional `allowedExportDestinations`.
