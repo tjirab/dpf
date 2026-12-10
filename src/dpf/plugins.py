@@ -6,7 +6,9 @@ from dataclasses import dataclass
 from importlib import metadata
 
 from dpf.ir import ProductCapabilityProvider, WorkspaceCapabilityProvider
+from dpf.providers.bi import StreamlitBiProvider
 from dpf.providers.dlt import DltExportProvider, DltIngestionProvider
+from dpf.providers.extensions import CatalogWorkspaceProvider, DagsterWorkspaceProvider
 from dpf.providers.sqlmesh import SqlmeshTransformationProvider
 from dpf.providers.workspace import (
     CodeownersWorkspaceProvider,
@@ -17,9 +19,10 @@ from dpf.providers.workspace import (
 INGESTION_GROUP = "dpf.providers.ingestion"
 TRANSFORMATION_GROUP = "dpf.providers.transformation"
 EXPORT_GROUP = "dpf.providers.export"
+BI_GROUP = "dpf.providers.bi"
 WORKSPACE_GROUP = "dpf.workspace.providers"
 
-PRODUCT_GROUPS = (INGESTION_GROUP, TRANSFORMATION_GROUP, EXPORT_GROUP)
+PRODUCT_GROUPS = (INGESTION_GROUP, TRANSFORMATION_GROUP, EXPORT_GROUP, BI_GROUP)
 
 
 @dataclass(frozen=True)
@@ -36,6 +39,7 @@ def _builtin_product_providers() -> dict[str, list[ProductCapabilityProvider]]:
         INGESTION_GROUP: [DltIngestionProvider()],
         TRANSFORMATION_GROUP: [SqlmeshTransformationProvider()],
         EXPORT_GROUP: [DltExportProvider()],
+        BI_GROUP: [StreamlitBiProvider()],
     }
 
 
@@ -44,6 +48,8 @@ def _builtin_workspace_providers() -> list[WorkspaceCapabilityProvider]:
         CoreWorkspaceProvider(),
         GitHubActionsWorkspaceProvider(),
         CodeownersWorkspaceProvider(),
+        DagsterWorkspaceProvider(),
+        CatalogWorkspaceProvider(),
     ]
 
 

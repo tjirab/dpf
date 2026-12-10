@@ -1,0 +1,27 @@
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import streamlit as st
+
+PRODUCT_ROOT = Path(__file__).resolve().parent.parent
+if str(PRODUCT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PRODUCT_ROOT))
+
+from bi.dpf_marts import MARTS, load_mart  # noqa: E402
+
+st.set_page_config(page_title="{{ app_title }}", layout="wide")
+st.title("{{ app_title }}")
+st.caption("Data product: {{ qualified_id }}")
+
+if not MARTS:
+    st.info("No marts configured for this dashboard.")
+else:
+    selected = st.selectbox("Select Mart", list(MARTS.keys()))
+    try:
+        cols, rows = load_mart(selected)
+        records = [dict(zip(cols, row, strict=True)) for row in rows]
+        st.dataframe(records, use_container_width=True)
+    except Exception as exc:
+        st.warning(f"Could not load {selected}: {exc}")
