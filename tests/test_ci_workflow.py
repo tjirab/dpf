@@ -47,10 +47,36 @@ def test_platform_defaults_dpf_dependency_local_path_and_validation(tmp_path: Pa
 
 def test_synthesized_pyproject_and_ci_workflow_respect_dpf_version_config(tmp_path: Path) -> None:
     runner = CliRunner()
-    repo = tmp_path / "monorepo"
-    assert runner.invoke(main, ["init", "acme", "--path", str(repo)]).exit_code == 0
+    default_repo = tmp_path / "default-monorepo"
+    assert runner.invoke(main, ["init", "acme", "--path", str(default_repo)]).exit_code == 0
 
-    # Default includes dpf>=<version> in [dependency-groups].dev and omits uv tool install
+    # Default omits dpf from [dependency-groups].dev (so uv sync does not require PyPI dpf)
+    # and adds uv tool install fallback in CI
+    default_toml = tomllib.loads((default_repo / "pyproject.toml").read_text(encoding="utf-8"))
+    assert not any(dep.startswith("dpf") for dep in default_toml["dependency-groups"]["dev"])
+    default_plat = yaml.safe_load((default_repo / "platform.yaml").read_text(encoding="utf-8"))
+    assert default_plat["defaults"]["dpfVersion"] is None
+
+    default_workflow = yaml.safe_load(
+        (default_repo / ".github" / "workflows" / "dpf-check.yml").read_text(encoding="utf-8")
+    )
+    default_check_runs = [s.get("run", "") for s in default_workflow["jobs"]["check"]["steps"]]
+    default_affected_runs = [
+        s.get("run", "") for s in default_workflow["jobs"]["test-affected"]["steps"]
+    ]
+    assert any("uv tool install dpf" in cmd for cmd in default_check_runs)
+    assert any("uv tool install dpf" in cmd for cmd in default_affected_runs)
+    assert runner.invoke(main, ["check", "--path", str(default_repo)]).exit_code == 0
+
+    # Passing --dpf-version includes dpf in [dependency-groups].dev and omits uv tool install
+    repo = tmp_path / "monorepo"
+    assert (
+        runner.invoke(
+            main, ["init", "acme", "--dpf-version", f">={__version__}", "--path", str(repo)]
+        ).exit_code
+        == 0
+    )
+
     pyproject = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
     dev_deps = pyproject["dependency-groups"]["dev"]
     assert f"dpf>={__version__}" in dev_deps
