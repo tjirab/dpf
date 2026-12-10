@@ -10,6 +10,7 @@ import click
 import yaml
 from click.shell_completion import get_completion_class
 from rich.console import Console
+from rich.markup import escape
 
 from dpf import __version__
 from dpf.affected import compute_affected_products
@@ -38,6 +39,7 @@ from dpf.synthesizer import (
     check_managed_drift,
     compute_sync_plan,
     compute_unified_diff,
+    find_orphaned_managed_files,
 )
 from dpf.ux import (
     EXIT_RUNTIME_ERROR,
@@ -55,6 +57,7 @@ from dpf.ux import (
     render_plugins_table,
     render_status_table,
     render_sync_table,
+    render_warning_panel,
     should_prompt,
     with_output_options,
 )
@@ -68,6 +71,7 @@ def _run_sync(
     *,
     dry_run: bool = False,
     show_diff: bool = False,
+    prune: bool = False,
     output_format: OutputFormat = "table",
 ) -> dict[SyncActionKind, int]:
     platform = load_platform_config(root)
@@ -97,7 +101,15 @@ def _run_sync(
         raise SystemExit(EXIT_VALIDATION_ERROR)
 
     _, specs = resolve_workspace(platform, products, root=root)
-    actions = compute_sync_plan(root, specs)
+    actions = compute_sync_plan(root, specs, prune=prune)
+    orphans = [] if prune else find_orphaned_managed_files(root, specs)
+    diffs: list[str] = []
+    if show_diff and output_format == "table":
+        diffs = [
+            compute_unified_diff(root, action.relative_path, action.rendered_content)
+            for action in actions
+            if action.kind != SyncActionKind.UNCHANGED
+        ]
     counts = apply_sync_plan(root, actions, dry_run=dry_run)
 
     if output_format == "json":
@@ -105,6 +117,7 @@ def _run_sync(
             {
                 "ok": True,
                 "dry_run": dry_run,
+                "prune": prune,
                 "counts": {k.value: v for k, v in counts.items()},
                 "actions": [
                     {
@@ -115,6 +128,7 @@ def _run_sync(
                     for a in actions
                     if a.kind != SyncActionKind.UNCHANGED
                 ],
+                "orphaned_files": [o.relative_path.as_posix() for o in orphans],
             }
         )
         return counts
@@ -125,32 +139,41 @@ def _run_sync(
             for a in actions
             if a.kind != SyncActionKind.UNCHANGED
         ]
+        rows.extend([["ORPHAN", "managed", o.relative_path.as_posix()] for o in orphans])
         rows.append(
             [
                 "SUMMARY",
                 f"created={counts[SyncActionKind.CREATE]}",
                 f"updated={counts[SyncActionKind.UPDATE]}",
                 f"unchanged={counts[SyncActionKind.UNCHANGED]}",
+                f"deleted={counts[SyncActionKind.DELETE]}",
             ]
         )
         emit_txt(rows)
         return counts
 
     render_sync_table(console, actions, dry_run=dry_run)
-    if show_diff:
-        for action in actions:
-            if action.kind != SyncActionKind.UNCHANGED:
-                diff_text = compute_unified_diff(
-                    root, action.relative_path, action.rendered_content
-                )
-                render_diff(console, diff_text)
+    for diff_text in diffs:
+        render_diff(console, diff_text)
 
     prefix = "[yellow](dry-run)[/yellow] " if dry_run else ""
+    delete_suffix = (
+        f", {counts[SyncActionKind.DELETE]} deleted"
+        if prune or counts[SyncActionKind.DELETE]
+        else ""
+    )
     console.print(
         f"{prefix}Sync complete: {counts[SyncActionKind.CREATE]} created, "
         f"{counts[SyncActionKind.UPDATE]} updated, "
-        f"{counts[SyncActionKind.UNCHANGED]} unchanged."
+        f"{counts[SyncActionKind.UNCHANGED]} unchanged{delete_suffix}."
     )
+    if orphans:
+        render_warning_panel(
+            console,
+            f"Orphaned managed files ({len(orphans)})",
+            [o.relative_path.as_posix() for o in orphans],
+            "Run `dpf sync --prune` to remove stale managed files.",
+        )
     return counts
 
 
@@ -342,13 +365,25 @@ def add(
 @click.option("--path", "root_dir", type=click.Path(path_type=Path), default=Path("."))
 @click.option("--dry-run", is_flag=True, help="Preview changes without writing files.")
 @click.option("--diff", "show_diff", is_flag=True, help="Show colorized unified diffs.")
+@click.option(
+    "--prune",
+    is_flag=True,
+    help="Delete orphaned managed files no longer declared in manifests.",
+)
 @with_output_options
-def sync(root_dir: Path, dry_run: bool, show_diff: bool, output_format: OutputFormat) -> None:
+def sync(
+    root_dir: Path,
+    dry_run: bool,
+    show_diff: bool,
+    prune: bool,
+    output_format: OutputFormat,
+) -> None:
     """Synthesize managed files and scaffold missing user files across the monorepo."""
     _run_sync(
         root_dir.resolve(),
         dry_run=dry_run,
         show_diff=show_diff,
+        prune=prune,
         output_format=output_format,
     )
 
@@ -356,8 +391,13 @@ def sync(root_dir: Path, dry_run: bool, show_diff: bool, output_format: OutputFo
 @main.command()
 @click.option("--path", "root_dir", type=click.Path(path_type=Path), default=Path("."))
 @click.option("--diff", "show_diff", is_flag=True, help="Show unified diffs for drifted files.")
+@click.option(
+    "--strict",
+    is_flag=True,
+    help="Treat orphaned managed files as validation errors instead of warnings.",
+)
 @with_output_options
-def check(root_dir: Path, show_diff: bool, output_format: OutputFormat) -> None:
+def check(root_dir: Path, show_diff: bool, strict: bool, output_format: OutputFormat) -> None:
     """Validate manifests, platform policies, contracts, and managed-file drift."""
     root = root_dir.resolve()
     try:
@@ -375,8 +415,9 @@ def check(root_dir: Path, show_diff: bool, output_format: OutputFormat) -> None:
     violations = validate_workspace(platform, products)
     _, specs = resolve_workspace(platform, products, root=root)
     drift = check_managed_drift(root, specs)
+    orphans = find_orphaned_managed_files(root, specs)
     managed_count = sum(1 for s in specs if s.ownership.value == "managed")
-    ok = not violations and not drift
+    ok = not violations and not drift and (not strict or not orphans)
 
     if output_format == "json":
         emit_json(
@@ -390,16 +431,22 @@ def check(root_dir: Path, show_diff: bool, output_format: OutputFormat) -> None:
                 "drift_issues": [
                     {"path": d.relative_path.as_posix(), "reason": d.reason} for d in drift
                 ],
+                "orphaned_files": [
+                    {"path": o.relative_path.as_posix(), "reason": o.reason} for o in orphans
+                ],
             }
         )
         raise SystemExit(0 if ok else EXIT_VALIDATION_ERROR)
 
     if output_format == "txt":
         if ok:
-            emit_txt([["OK", f"products={len(products)}", f"managed={managed_count}"]])
+            rows = [["OK", f"products={len(products)}", f"managed={managed_count}"]]
+            rows.extend([["ORPHAN", o.relative_path.as_posix(), o.reason] for o in orphans])
+            emit_txt(rows)
             return
         rows = [["POLICY", v.scope, v.message] for v in violations]
         rows.extend([["DRIFT", d.relative_path.as_posix(), d.reason] for d in drift])
+        rows.extend([["ORPHAN", o.relative_path.as_posix(), o.reason] for o in orphans])
         emit_txt(rows)
         raise SystemExit(EXIT_VALIDATION_ERROR)
 
@@ -423,6 +470,15 @@ def check(root_dir: Path, show_diff: bool, output_format: OutputFormat) -> None:
             for d in drift:
                 diff_text = compute_unified_diff(root, d.relative_path, d.expected_content)
                 render_diff(console, diff_text)
+
+    if orphans:
+        panel_fn = render_error_panel if strict else render_warning_panel
+        panel_fn(
+            console,
+            f"Orphaned managed files ({len(orphans)})",
+            [escape(f"[{o.relative_path.as_posix()}] {o.reason}") for o in orphans],
+            "Run `dpf sync --prune` to remove stale managed files.",
+        )
 
     if not ok:
         raise SystemExit(EXIT_VALIDATION_ERROR)

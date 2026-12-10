@@ -80,12 +80,23 @@ def render_diff(console: Console, diff_text: str) -> None:
         console.print(Syntax(diff_text.rstrip(), "diff", theme="ansi_dark"))
 
 
-def render_error_panel(console: Console, title: str, lines: list[str], hint: str) -> None:
-    """Render an actionable red error panel with recovery guidance."""
+def _render_status_panel(
+    console: Console, title: str, lines: list[str], hint: str, *, border_style: str
+) -> None:
     body = "\n".join(lines)
     if hint:
         body += f"\n\n[bold yellow]Hint:[/bold yellow] {hint}"
-    console.print(Panel(body, title=title, border_style="red", expand=False))
+    console.print(Panel(body, title=title, border_style=border_style, expand=False))
+
+
+def render_error_panel(console: Console, title: str, lines: list[str], hint: str) -> None:
+    """Render an actionable red error panel with recovery guidance."""
+    _render_status_panel(console, title, lines, hint, border_style="red")
+
+
+def render_warning_panel(console: Console, title: str, lines: list[str], hint: str) -> None:
+    """Render a yellow warning panel with cleanup guidance."""
+    _render_status_panel(console, title, lines, hint, border_style="yellow")
 
 
 def _make_table(title: str, columns: list[tuple[str, bool]]) -> Table:
@@ -179,8 +190,13 @@ def render_sync_table(console: Console, actions: list[SyncAction], *, dry_run: b
         title,
         [("Path", False), ("Action", True), ("Ownership", True)],
     )
+    action_colors = {
+        SyncActionKind.CREATE: "green",
+        SyncActionKind.UPDATE: "yellow",
+        SyncActionKind.DELETE: "red",
+    }
     for action in changed:
-        color = "green" if action.kind == SyncActionKind.CREATE else "yellow"
+        color = action_colors.get(action.kind, "white")
         table.add_row(
             action.relative_path.as_posix(),
             f"[{color}]{action.kind.value}[/{color}]",

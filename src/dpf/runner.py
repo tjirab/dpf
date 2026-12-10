@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -17,11 +16,7 @@ import yaml
 
 from dpf.engine import resolve_workspace
 from dpf.models import LoadedProduct, discover_products, load_platform_config
-from dpf.synthesizer import apply_sync_plan, compute_sync_plan
-
-_MANAGED_HEADER_RE = re.compile(
-    r"^(?:#|--)\s+DO NOT EDIT - Managed by dpf \(sha256:[0-9a-f]{64}\)\n"
-)
+from dpf.synthesizer import apply_sync_plan, compute_sync_plan, strip_managed_header
 
 _DUCKDB_INTROSPECT_SCRIPT = """
 import json, sys, duckdb
@@ -372,15 +367,21 @@ def eject_product(root: Path, product_id: str) -> list[Path]:
     product_dir = root / product.path
     manifest_path = product_dir / "data-product.yaml"
 
+    candidates = [p for p in sorted(product_dir.rglob("*")) if p.is_file()]
+    dp = product.manifest
+    workflow_path = (
+        root / ".github" / "workflows" / f"product-{dp.metadata.domain}-{dp.metadata.name}.yml"
+    )
+    if workflow_path.is_file():
+        candidates.append(workflow_path)
+
     stripped: list[Path] = []
-    for file_path in sorted(product_dir.rglob("*")):
-        if not file_path.is_file():
-            continue
+    for file_path in candidates:
         try:
             text = file_path.read_text(encoding="utf-8")
         except UnicodeDecodeError:
             continue
-        new_text, count = _MANAGED_HEADER_RE.subn("", text, count=1)
+        new_text, count = strip_managed_header(text)
         if count:
             file_path.write_text(new_text, encoding="utf-8")
             stripped.append(file_path.relative_to(root))

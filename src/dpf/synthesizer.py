@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import difflib
 import hashlib
+import os
 import re
 from dataclasses import dataclass
 from enum import StrEnum
@@ -12,12 +13,29 @@ from pathlib import Path
 from dpf.ir import FileOwnership, FileSpec
 
 _HEADER_RE = re.compile(r"^(?:#|--)\s+DO NOT EDIT - Managed by dpf \(sha256:([0-9a-f]{64})\)\n")
+_IGNORED_SCAN_DIRS = frozenset(
+    {
+        ".git",
+        ".venv",
+        "venv",
+        "node_modules",
+        "__pycache__",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".mypy_cache",
+        ".sqlmesh",
+        ".cache",
+        "local_data",
+        "logs",
+    }
+)
 
 
 class SyncActionKind(StrEnum):
     CREATE = "create"
     UPDATE = "update"
     UNCHANGED = "unchanged"
+    DELETE = "delete"
 
 
 @dataclass(frozen=True)
@@ -33,6 +51,12 @@ class DriftIssue:
     relative_path: Path
     reason: str
     expected_content: str = ""
+
+
+@dataclass(frozen=True)
+class OrphanedFile:
+    relative_path: Path
+    reason: str
 
 
 def compute_unified_diff(root: Path, relative_path: Path, expected_content: str) -> str:
@@ -70,7 +94,79 @@ def render_file_content(spec: FileSpec) -> str:
     return f"{prefix} DO NOT EDIT - Managed by dpf (sha256:{digest})\n{body}"
 
 
-def compute_sync_plan(root: Path, specs: list[FileSpec]) -> list[SyncAction]:
+def strip_managed_header(text: str) -> tuple[str, int]:
+    """Strip the leading dpf managed header if present and return (new_text, count)."""
+    return _HEADER_RE.subn("", text, count=1)
+
+
+def _read_managed_header(file_path: Path) -> re.Match[str] | None:
+    try:
+        with file_path.open("rb") as fh:
+            first_line = fh.readline(512).decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    return _HEADER_RE.match(first_line)
+
+
+def find_orphaned_managed_files(root: Path, specs: list[FileSpec]) -> list[OrphanedFile]:
+    """Find files on disk carrying the dpf managed header that are absent from specs."""
+    if not root.is_dir():
+        return []
+
+    desired_paths = {spec.relative_path for spec in specs}
+    orphans: list[OrphanedFile] = []
+
+    for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+        current_dir = Path(dirpath)
+        rel_dir = current_dir.relative_to(root)
+        dirnames[:] = sorted(
+            d
+            for d in dirnames
+            if d not in _IGNORED_SCAN_DIRS
+            and not (rel_dir.name == ".dlt" and d == "pipelines")
+            and not (current_dir / d).is_symlink()
+        )
+        for filename in sorted(filenames):
+            file_path = current_dir / filename
+            if file_path.is_symlink():
+                continue
+            rel_path = file_path.relative_to(root)
+            if rel_path in desired_paths:
+                continue
+            match = _read_managed_header(file_path)
+            if match is None:
+                continue
+            try:
+                full_text = file_path.read_text(encoding="utf-8")
+                body = full_text[match.end() :]
+                checksum_ok = _compute_sha256(body) == match.group(1)
+            except (OSError, UnicodeDecodeError):
+                checksum_ok = False
+            reason = (
+                "Orphaned managed file (run `dpf sync --prune` to remove)"
+                if checksum_ok
+                else "Orphaned managed file with manual edits (run `dpf sync --prune` to remove)"
+            )
+            orphans.append(OrphanedFile(rel_path, reason))
+
+    return sorted(orphans, key=lambda o: o.relative_path)
+
+
+def _prune_empty_parents(directory: Path, *, stop_at: Path) -> None:
+    current = directory
+    while current != stop_at and current.is_dir():
+        try:
+            next(current.iterdir())
+        except StopIteration:
+            current.rmdir()
+            current = current.parent
+        else:
+            break
+
+
+def compute_sync_plan(
+    root: Path, specs: list[FileSpec], *, prune: bool = False
+) -> list[SyncAction]:
     """Compute idempotent file operations comparing desired specs against disk."""
     seen: dict[Path, FileSpec] = {}
     for spec in specs:
@@ -96,6 +192,12 @@ def compute_sync_plan(root: Path, specs: list[FileSpec]) -> list[SyncAction]:
         kind = SyncActionKind.UNCHANGED if existing == rendered else SyncActionKind.UPDATE
         actions.append(SyncAction(rel_path, spec.ownership, kind, rendered))
 
+    if prune:
+        for orphan in find_orphaned_managed_files(root, specs):
+            actions.append(
+                SyncAction(orphan.relative_path, FileOwnership.MANAGED, SyncActionKind.DELETE, "")
+            )
+
     return actions
 
 
@@ -107,12 +209,18 @@ def apply_sync_plan(
         SyncActionKind.CREATE: 0,
         SyncActionKind.UPDATE: 0,
         SyncActionKind.UNCHANGED: 0,
+        SyncActionKind.DELETE: 0,
     }
     for action in actions:
         counts[action.kind] += 1
         if dry_run or action.kind == SyncActionKind.UNCHANGED:
             continue
         target = root / action.relative_path
+        if action.kind == SyncActionKind.DELETE:
+            if target.is_file():
+                target.unlink()
+                _prune_empty_parents(target.parent, stop_at=root)
+            continue
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(action.rendered_content, encoding="utf-8")
     return counts
