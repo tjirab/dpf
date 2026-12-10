@@ -46,6 +46,7 @@ from dpf.synthesizer import (
     compute_unified_diff,
     find_orphaned_managed_files,
 )
+from dpf.upgrade import UpgradeError, perform_upgrade
 from dpf.ux import (
     EXIT_RUNTIME_ERROR,
     EXIT_VALIDATION_ERROR,
@@ -876,6 +877,127 @@ def plugins(output_format: OutputFormat) -> None:
         emit_txt([[i.group, i.name, i.source] for i in items])
         return
     render_plugins_table(console, items)
+
+
+@main.command()
+@click.option(
+    "--version",
+    "target_version",
+    default=None,
+    help="Install a specific GitHub release tag or ref (e.g. v0.2.0).",
+)
+@click.option(
+    "--edge",
+    is_flag=True,
+    help="Install the latest commit from the GitHub main branch.",
+)
+@click.option(
+    "--check",
+    "check_only",
+    is_flag=True,
+    help="Check for a newer release without modifying the local installation.",
+)
+@click.option(
+    "--force",
+    is_flag=True,
+    help="Reinstall even if already up to date or running from an editable checkout.",
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Print the resolved target and uv command without executing it.",
+)
+@with_output_options
+def upgrade(
+    target_version: str | None,
+    edge: bool,
+    check_only: bool,
+    force: bool,
+    dry_run: bool,
+    output_format: OutputFormat,
+) -> None:
+    """Install or upgrade the local `dpf` CLI from GitHub via `uv tool`."""
+    try:
+        result = perform_upgrade(
+            version=target_version,
+            edge=edge,
+            check_only=check_only,
+            force=force,
+            dry_run=dry_run,
+        )
+    except ValueError as exc:
+        raise click.BadParameter(str(exc)) from exc
+    except UpgradeError as exc:
+        if output_format == "json":
+            emit_json({"ok": False, "error": str(exc), "hint": exc.hint})
+        elif output_format == "txt":
+            emit_txt([["ERROR", str(exc), exc.hint]])
+        else:
+            render_error_panel(console, "Upgrade failed", str(exc).splitlines(), exc.hint)
+        raise SystemExit(EXIT_RUNTIME_ERROR) from exc
+
+    if result.upgraded:
+        status = "upgraded"
+    elif result.already_up_to_date:
+        status = "up_to_date"
+    elif dry_run:
+        status = "dry_run"
+    else:
+        status = "update_available"
+
+    if output_format == "json":
+        emit_json(
+            {
+                "status": status,
+                "current_version": result.current_version,
+                "target_version": result.target.version_label,
+                "target_ref": result.target.ref,
+                "source": result.target.source,
+                "package_spec": result.target.package_spec,
+                "command": result.command,
+                "upgraded": result.upgraded,
+                "already_up_to_date": result.already_up_to_date,
+            }
+        )
+        return
+
+    if output_format == "txt":
+        emit_txt(
+            [
+                [
+                    status,
+                    result.current_version,
+                    result.target.version_label,
+                    result.target.ref,
+                    result.target.package_spec,
+                ]
+            ]
+        )
+        return
+
+    if dry_run:
+        console.print(
+            f"[yellow](dry-run)[/yellow] Target: {result.target.version_label} "
+            f"({result.target.source}) -> [cyan]{' '.join(result.command)}[/cyan]"
+        )
+        return
+    if result.already_up_to_date and not force:
+        console.print(
+            f"[green]dpf is already up to date[/green] (v{result.current_version})."
+        )
+        return
+    if check_only:
+        console.print(
+            f"[cyan]Update available:[/cyan] v{result.current_version} -> "
+            f"{result.target.version_label} ({result.target.ref}). "
+            "Run `dpf upgrade` to install."
+        )
+        return
+    console.print(
+        f"[green]Upgraded dpf[/green]: v{result.current_version} -> "
+        f"{result.target.version_label} ({result.target.ref})."
+    )
+
 
 
 @main.command()
