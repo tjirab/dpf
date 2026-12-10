@@ -58,6 +58,7 @@ class CoreWorkspaceProvider:
                         python_version=platform.defaults.python,
                         shared_dependencies=shared_deps,
                         member_packages=member_packages,
+                        dpf_dependency=platform.defaults.dpf_dependency,
                     ),
                     ownership=FileOwnership.MANAGED,
                 ),
@@ -77,10 +78,14 @@ class GitHubActionsWorkspaceProvider:
     name = "github_actions"
 
     def resolve(self, workspace_ir: WorkspaceIR) -> list[FileSpec]:
+        dpf_in_dev = workspace_ir.platform.defaults.dpf_dependency is not None
         files: list[FileSpec] = [
             FileSpec(
                 relative_path=Path(".github/workflows/dpf-check.yml"),
-                content=render_template("workspace/dpf_check_workflow.yml.j2"),
+                content=render_template(
+                    "workspace/dpf_check_workflow.yml.j2",
+                    dpf_in_dev=dpf_in_dev,
+                ),
                 ownership=FileOwnership.MANAGED,
             )
         ]

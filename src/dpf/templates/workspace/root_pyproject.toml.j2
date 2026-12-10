@@ -15,6 +15,9 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+{% if dpf_dependency %}
+    "{{ dpf_dependency }}",
+{% endif %}
     "pytest>=8.0.0",
     "ruff>=0.8.0",
 ]
