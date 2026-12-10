@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -37,6 +37,22 @@ for table_name, col_name, data_type in rows:
     tables.setdefault(table_name, {})[col_name] = data_type
 print(json.dumps(tables))
 """
+
+_CHECK_PKGS_SCRIPT = """
+import importlib.metadata as m, json, sys
+missing = []
+for pkg in sys.argv[1:]:
+    try:
+        m.version(pkg)
+    except m.PackageNotFoundError:
+        missing.append(pkg)
+print(json.dumps(missing))
+"""
+
+_TRANSFORM_PACKAGES: dict[str, tuple[str, ...]] = {
+    "sqlmesh": ("sqlmesh",),
+    "dbt": ("dbt-core", "dbt-duckdb"),
+}
 
 _TYPE_MAP = {
     "VARCHAR": "TEXT",
@@ -96,14 +112,123 @@ def find_product(root: Path, product_id: str) -> LoadedProduct:
     raise FileNotFoundError(f"Data product '{product_id}' not found under {root / 'products'}")
 
 
+def _append_unique(target: list[str], items: Iterable[str]) -> None:
+    for item in items:
+        if item not in target:
+            target.append(item)
+
+
+def required_packages_for_product(product: LoadedProduct) -> tuple[str, ...]:
+    """Return distribution package names required in `.venv` for a product."""
+    caps = product.manifest.capabilities
+    packages: list[str] = []
+    if (caps.ingestion and caps.ingestion.provider == "dlt") or (
+        caps.export and caps.export.provider == "dlt"
+    ):
+        _append_unique(packages, ("dlt",))
+    if caps.transformation:
+        _append_unique(packages, _TRANSFORM_PACKAGES.get(caps.transformation.provider, ()))
+    if caps.bi and caps.bi.provider == "streamlit":
+        _append_unique(packages, ("streamlit",))
+    _append_unique(packages, ("duckdb",))
+    return tuple(packages)
+
+
+def find_missing_packages(python_exe: str, packages: Iterable[str]) -> list[str]:
+    """Return package names from `packages` not installed in `python_exe`."""
+    pkg_list = list(packages)
+    if not pkg_list:
+        return []
+    proc = subprocess.run(
+        [python_exe, "-c", _CHECK_PKGS_SCRIPT, *pkg_list],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return pkg_list
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return pkg_list
+    if not isinstance(data, list):
+        return pkg_list
+    return [str(p) for p in data]
+
+
+def sync_workspace_dependencies(root: Path, *, verbose: bool = False) -> None:
+    """Run `uv sync` in the workspace root to create or update `.venv`."""
+    uv_exe = shutil.which("uv")
+    if not uv_exe:
+        raise FileNotFoundError(
+            "`uv` executable not found on PATH. Install uv (https://docs.astral.sh/uv/) "
+            "and run `uv sync` in the workspace root."
+        )
+    env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
+    try:
+        subprocess.run(
+            [uv_exe, "sync"],
+            cwd=root,
+            env=env,
+            check=True,
+            capture_output=not verbose,
+            text=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        combined = ((exc.stdout or "") + "\n" + (exc.stderr or "")).strip()
+        raise DevStepError(
+            "Sync dependencies (uv sync)", [uv_exe, "sync"], exc.returncode, combined
+        ) from exc
+
+
 def resolve_python_executable(root: Path, override: str | None = None) -> str:
-    """Resolve the monorepo Python interpreter (.venv/bin/python when available)."""
+    """Resolve the monorepo Python interpreter (`.venv/bin/python`)."""
     if override:
         return override
     venv_py = root / ".venv" / "bin" / "python"
     if venv_py.is_file():
         return str(venv_py)
-    return sys.executable
+    raise FileNotFoundError(
+        f"Workspace .venv not found at {venv_py}. "
+        f"Run `uv sync` in {root} (or run `dpf dev` without `--no-sync-deps`)."
+    )
+
+
+def ensure_product_environment(
+    root: Path,
+    product: LoadedProduct,
+    *,
+    sync_deps: bool = True,
+    verbose: bool = False,
+    python_bin: str | None = None,
+    on_deps_sync: Callable[[list[str]], None] | None = None,
+) -> str:
+    """Ensure `.venv` exists with required product packages, running `uv sync` if enabled."""
+    if python_bin:
+        return python_bin
+
+    venv_py = root / ".venv" / "bin" / "python"
+    required = required_packages_for_product(product)
+    missing = (
+        find_missing_packages(str(venv_py), required) if venv_py.is_file() else list(required)
+    )
+    if missing:
+        if sync_deps and shutil.which("uv"):
+            if on_deps_sync:
+                on_deps_sync(missing)
+            sync_workspace_dependencies(root, verbose=verbose)
+            if not venv_py.is_file():
+                raise FileNotFoundError(
+                    f"Workspace .venv was not created at {venv_py} after `uv sync`."
+                )
+        else:
+            hint = f"Run `uv sync` in {root} (or run `dpf dev` without `--no-sync-deps`)."
+            if not venv_py.is_file():
+                raise FileNotFoundError(f"Workspace .venv not found at {venv_py}. {hint}")
+            raise RuntimeError(
+                f"Missing workspace dependencies ({', '.join(missing)}) in {venv_py}. {hint}"
+            )
+
+    return str(venv_py)
 
 
 def _safe_env(root: Path, db_path: Path) -> dict[str, str]:
@@ -201,7 +326,9 @@ def run_product_dev(
     capture_schema: bool = True,
     test_only: bool = False,
     verbose: bool = False,
+    sync_deps: bool = True,
     python_bin: str | None = None,
+    on_deps_sync: Callable[[list[str]], None] | None = None,
     on_step_start: Callable[[int, int, str], None] | None = None,
     on_step_done: Callable[[str, float], None] | None = None,
 ) -> DevRunResult:
@@ -209,7 +336,14 @@ def run_product_dev(
     product = find_product(root, product_id)
     product_dir = root / product.path
     db_path = product_dir / "local_data" / "warehouse.duckdb"
-    py_exe = resolve_python_executable(root, python_bin)
+    py_exe = ensure_product_environment(
+        root,
+        product,
+        sync_deps=sync_deps,
+        verbose=verbose,
+        python_bin=python_bin,
+        on_deps_sync=on_deps_sync,
+    )
     sqlmesh_exe = str(Path(py_exe).parent / "sqlmesh")
     env = _safe_env(root, db_path)
     caps = product.manifest.capabilities
@@ -323,25 +457,24 @@ def run_product_dev(
 
 def _doctor_packages_for_workspace(root: Path) -> tuple[str, ...]:
     """Determine expected workspace Python packages from platform.yaml and products."""
-    packages: list[str] = ["dlt"]
-    engines: list[str] = []
+    packages: list[str] = []
     try:
         platform = load_platform_config(root)
-        engines.extend(platform.providers.transformation.allowed)
+        if (
+            "dlt" in platform.providers.ingestion.allowed
+            or "dlt" in platform.providers.export.allowed
+        ):
+            _append_unique(packages, ("dlt",))
+        for engine in platform.providers.transformation.allowed:
+            _append_unique(packages, _TRANSFORM_PACKAGES.get(engine, ()))
         for product in discover_products(root):
-            t_cap = product.manifest.capabilities.transformation
-            if t_cap is not None and t_cap.provider not in engines:
-                engines.append(t_cap.provider)
+            _append_unique(packages, required_packages_for_product(product))
     except (FileNotFoundError, ValueError, yaml.YAMLError):
-        engines = ["sqlmesh"]
+        _append_unique(packages, ("dlt", "sqlmesh"))
 
-    if "sqlmesh" in engines:
-        packages.append("sqlmesh")
-    if "dbt" in engines:
-        packages.extend(["dbt-core", "dbt-duckdb"])
-    if "sqlmesh" not in engines and "dbt" not in engines:
-        packages.append("sqlmesh")
-    packages.append("duckdb")
+    if "sqlmesh" not in packages and "dbt-core" not in packages:
+        _append_unique(packages, ("sqlmesh",))
+    _append_unique(packages, ("duckdb",))
     return tuple(packages)
 
 

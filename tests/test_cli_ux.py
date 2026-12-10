@@ -81,7 +81,7 @@ def test_interactive_init_and_add_prompts(tmp_path: Path, monkeypatch: pytest.Mo
             "0 * * * *",
         ]
     )
-    add_confirms = iter([True, True, True])  # ingest, transform, export
+    add_confirms = iter([True, True, True, False])  # ingest, transform, export, install_deps
     monkeypatch.setattr("dpf.ux.Prompt.ask", lambda *a, **kw: next(add_prompts))
     monkeypatch.setattr("dpf.ux.Confirm.ask", lambda *a, **kw: next(add_confirms))
 
@@ -271,12 +271,22 @@ def test_dev_step_progress_verbose_and_failure_panel(
     assert runner.invoke(main, ["init", "acme", "--path", str(repo)]).exit_code == 0
     assert runner.invoke(main, ["add", "billing/invoices", "--path", str(repo)]).exit_code == 0
 
+    venv_py = repo / ".venv" / "bin" / "python"
+    venv_py.parent.mkdir(parents=True, exist_ok=True)
+    venv_py.write_text("#!/bin/sh\n", encoding="utf-8")
+
     db_path = repo / "products" / "billing" / "invoices" / "local_data" / "warehouse.duckdb"
 
     class _OkProc:
-        stdout = json.dumps({"invoices": {"id": "VARCHAR"}})
+        def __init__(self, stdout: str = "") -> None:
+            self.returncode = 0
+            self.stdout = stdout
 
     def fake_ok(cmd, **kwargs):
+        if len(cmd) >= 3 and cmd[1] == "-c" and "importlib.metadata" in cmd[2]:
+            return _OkProc(stdout="[]")
+        if len(cmd) >= 2 and cmd[1] == "-c":
+            return _OkProc(stdout=json.dumps({"invoices": {"id": "VARCHAR"}}))
         if str(cmd[1]).endswith("ingest/pipeline.py"):
             db_path.parent.mkdir(parents=True, exist_ok=True)
             db_path.write_text("stub", encoding="utf-8")
@@ -293,6 +303,8 @@ def test_dev_step_progress_verbose_and_failure_panel(
 
     # Failure panel on DevStepError
     def fake_fail(cmd, **kwargs):
+        if len(cmd) >= 3 and cmd[1] == "-c" and "importlib.metadata" in cmd[2]:
+            return _OkProc(stdout="[]")
         raise subprocess.CalledProcessError(1, cmd, output="boom stdout", stderr="boom stderr")
 
     monkeypatch.setattr("dpf.runner.subprocess.run", fake_fail)

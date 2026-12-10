@@ -248,7 +248,7 @@ def test_init_onboarding_and_cli_flags_for_dbt(
     add_prompts = iter(
         ["billing/invoices", "@acme/bill", "core", "custom", "s", "invoices", "", "dbt"]
     )
-    add_confirms = iter([True, True, True])
+    add_confirms = iter([True, True, True, False])
     monkeypatch.setattr("dpf.ux.Prompt.ask", lambda *a, **kw: next(add_prompts))
     monkeypatch.setattr("dpf.ux.Confirm.ask", lambda *a, **kw: next(add_confirms))
     res_add = runner.invoke(main, ["add", "--interactive", "--path", str(repo_both)])
@@ -385,9 +385,15 @@ def test_dbt_end_to_end_synthesis_ci_dagster_doctor_and_runner(
     assert strict_check.exit_code == 0, strict_check.output
 
     # Verify runner invokes dbt build and dbt test (--test-only)
+    venv_py = repo / ".venv" / "bin" / "python"
+    venv_py.parent.mkdir(parents=True, exist_ok=True)
+    venv_py.write_text("#!/bin/sh\n", encoding="utf-8")
+
     commands: list[list[str]] = []
 
     def fake_run(cmd, **kwargs):
+        if len(cmd) >= 3 and cmd[1] == "-c" and "importlib.metadata" in cmd[2]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="[]\n", stderr="")
         commands.append(list(cmd))
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
@@ -401,9 +407,6 @@ def test_dbt_end_to_end_synthesis_ci_dagster_doctor_and_runner(
     assert commands[-1][1:3] == ["test", "--project-dir"]
 
     # Verify doctor checks dbt-core and dbt-duckdb for dbt platform
-    venv_py = repo / ".venv" / "bin" / "python"
-    venv_py.parent.mkdir(parents=True, exist_ok=True)
-    venv_py.write_text("#!/bin/sh\n", encoding="utf-8")
     checked_pkgs: list[str] = []
 
     def fake_doc_run(cmd, **kwargs):
