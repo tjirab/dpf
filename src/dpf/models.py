@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from dpf import __version__
+
 ProdEngine = Literal["snowflake", "bigquery", "postgres", "motherduck"]
+_DPF_SPEC_RE = re.compile(r"^dpf(?:\s|$|[<>=!~@\[])", re.IGNORECASE)
+_VERSION_OP_RE = re.compile(r"^(?:>=|<=|==|!=|~=|===|>|<)")
 
 
 class _StrictModel(BaseModel):
@@ -24,6 +29,32 @@ class PlatformDefaults(_StrictModel):
     package_manager: Literal["uv"] = Field(default="uv", alias="packageManager")
     local_engine: Literal["duckdb"] = Field(default="duckdb", alias="localEngine")
     prod_engine: ProdEngine = Field(default="snowflake", alias="prodEngine")
+    dpf_version: str | None = Field(default=f">={__version__}", alias="dpfVersion")
+
+    @field_validator("dpf_version")
+    @classmethod
+    def _validate_dpf_version(cls, value: str | None) -> str | None:
+        if value is not None and ('"' in value or "\n" in value or "\r" in value):
+            raise ValueError("defaults.dpfVersion must be a single-line dependency specifier")
+        return value
+
+    @property
+    def dpf_dependency(self) -> str | None:
+        """Return PEP 508 dependency spec for dpf in dev dependencies, or None if disabled."""
+        if self.dpf_version is None:
+            return None
+        spec = self.dpf_version.strip()
+        if not spec:
+            return None
+        if _DPF_SPEC_RE.match(spec):
+            return spec
+        if _VERSION_OP_RE.match(spec):
+            return f"dpf{spec}"
+        if spec.startswith(("git+", "http://", "https://", "file://")):
+            return f"dpf @ {spec}"
+        if spec.startswith(("/", "./", "../")):
+            return f"dpf @ {Path(spec).resolve().as_uri()}"
+        return f"dpf=={spec}"
 
 
 class ProviderPolicy(_StrictModel):
