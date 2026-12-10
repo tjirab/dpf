@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dpf.ir import ExposedMart, FileOwnership, FileSpec, ProductIR
+from dpf.ir import ExposedMart, FileOwnership, FileSpec, ProductIR, mart_contract_columns
 from dpf.models import MartContract, PlatformConfig
 from dpf.templates import render_template
 
@@ -55,10 +55,15 @@ class SqlmeshTransformationProvider:
                 content=render_template(
                     "sqlmesh/external_models.yaml.j2",
                     datasets=product_ir.exposed_datasets,
+                    consumed_marts=product_ir.consumed_marts,
                 ),
                 ownership=FileOwnership.MANAGED,
             ),
         ]
+
+        source_relation = f"{schema_name}.stg_{dp.metadata.name}"
+        select_columns = ["id", "sample_value"]
+        test_row: dict[str, str | int] = {"id": "row_1", "sample_value": 100}
 
         if product_ir.exposed_datasets:
             raw_ds = product_ir.exposed_datasets[0]
@@ -76,6 +81,15 @@ class SqlmeshTransformationProvider:
                     ownership=FileOwnership.SCAFFOLD,
                 )
             )
+        elif product_ir.consumed_marts:
+            upstream_mart = product_ir.consumed_marts[0]
+            source_relation = f"{upstream_mart.schema_name}.{upstream_mart.name}"
+            if upstream_mart.columns:
+                select_columns = list(upstream_mart.columns.keys())
+                test_row = {
+                    col: (100 if dtype == "BIGINT" else f"sample_{col}")
+                    for col, dtype in upstream_mart.columns.items()
+                }
 
         for mart in transform.marts:
             product_ir.exposed_marts.append(
@@ -84,6 +98,7 @@ class SqlmeshTransformationProvider:
                     name=mart.name,
                     unique_key=list(mart.contract.unique_key),
                     not_null=list(mart.contract.not_null),
+                    columns=mart_contract_columns(mart.contract),
                 )
             )
             audits = _build_sqlmesh_audits(mart.contract)
@@ -95,7 +110,8 @@ class SqlmeshTransformationProvider:
                             "sqlmesh/mart_model.sql.j2",
                             schema_name=schema_name,
                             mart_name=mart.name,
-                            product_name=dp.metadata.name,
+                            source_relation=source_relation,
+                            select_columns=select_columns,
                             audits=audits,
                         ),
                         ownership=FileOwnership.SCAFFOLD,
@@ -106,7 +122,8 @@ class SqlmeshTransformationProvider:
                             "sqlmesh/mart_test.yaml.j2",
                             schema_name=schema_name,
                             mart_name=mart.name,
-                            product_name=dp.metadata.name,
+                            source_relation=source_relation,
+                            test_row=test_row,
                         ),
                         ownership=FileOwnership.SCAFFOLD,
                     ),

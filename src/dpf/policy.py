@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from dpf.models import LoadedProduct, PlatformConfig
+from dpf.models import DataProduct, LoadedProduct, PlatformConfig, parse_consume_ref
 
 
 @dataclass(frozen=True)
@@ -22,6 +22,9 @@ def validate_workspace(
     """Validate platform policies, provider allow-lists, and cross-capability contracts."""
     violations: list[PolicyViolation] = []
     seen_ids: set[str] = set()
+    products_by_id: dict[str, DataProduct] = {}
+    for item in products:
+        products_by_id.setdefault(item.manifest.qualified_id, item.manifest)
 
     for item in products:
         dp = item.manifest
@@ -106,5 +109,78 @@ def validate_workspace(
                             f"destinations {allowed_dests}",
                         )
                     )
+
+        for ref in dp.consumes:
+            upstream_id, mart_name = parse_consume_ref(ref)
+            if upstream_id == scope:
+                violations.append(
+                    PolicyViolation(scope, f"Product cannot consume itself ('{ref}')")
+                )
+                continue
+            upstream = products_by_id.get(upstream_id)
+            if upstream is None:
+                violations.append(
+                    PolicyViolation(
+                        scope, f"Consumed product '{upstream_id}' in '{ref}' does not exist"
+                    )
+                )
+                continue
+            upstream_marts = (
+                {m.name for m in upstream.capabilities.transformation.marts}
+                if upstream.capabilities.transformation
+                else set()
+            )
+            if mart_name not in upstream_marts:
+                violations.append(
+                    PolicyViolation(
+                        scope, f"Consumed mart '{ref}' not found in '{upstream_id}'"
+                    )
+                )
+
+    violations.extend(_detect_consume_cycles(products_by_id))
+    return violations
+
+
+def _detect_consume_cycles(products_by_id: dict[str, DataProduct]) -> list[PolicyViolation]:
+    """Detect circular consumes dependencies between products."""
+    edges: dict[str, list[str]] = {}
+    for scope, dp in products_by_id.items():
+        deps: list[str] = []
+        for ref in dp.consumes:
+            upstream_id, _ = parse_consume_ref(ref)
+            if upstream_id in products_by_id and upstream_id != scope and upstream_id not in deps:
+                deps.append(upstream_id)
+        edges[scope] = deps
+
+    state: dict[str, int] = {}
+    stack: list[str] = []
+    reported_cycles: set[frozenset[str]] = set()
+    violations: list[PolicyViolation] = []
+
+    def _dfs(node: str) -> None:
+        state[node] = 1
+        stack.append(node)
+        for nxt in edges.get(node, []):
+            nxt_state = state.get(nxt, 0)
+            if nxt_state == 0:
+                _dfs(nxt)
+            elif nxt_state == 1:
+                idx = stack.index(nxt)
+                cycle = [*stack[idx:], nxt]
+                key = frozenset(cycle)
+                if key not in reported_cycles:
+                    reported_cycles.add(key)
+                    violations.append(
+                        PolicyViolation(
+                            cycle[0],
+                            f"Circular consumes dependency detected: {' -> '.join(cycle)}",
+                        )
+                    )
+        stack.pop()
+        state[node] = 2
+
+    for scope in sorted(products_by_id):
+        if state.get(scope, 0) == 0:
+            _dfs(scope)
 
     return violations

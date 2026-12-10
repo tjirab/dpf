@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import subprocess
+from collections import deque
 from pathlib import Path
 
-from dpf.models import discover_products
+from dpf.models import discover_products, parse_consume_ref
 
 _GLOBAL_TRIGGER_FILES = {"platform.yaml", "pyproject.toml", "uv.lock"}
 
@@ -37,9 +38,22 @@ def compute_affected_products(
         return all_ids
 
     affected: set[str] = set()
+    consumers_of: dict[str, set[str]] = {}
     for item in products:
+        qid = item.manifest.qualified_id
         prefix = f"{item.path.as_posix()}/"
         if any(f.startswith(prefix) for f in normalized):
-            affected.add(item.manifest.qualified_id)
+            affected.add(qid)
+        for ref in item.manifest.consumes:
+            upstream_id, _ = parse_consume_ref(ref)
+            consumers_of.setdefault(upstream_id, set()).add(qid)
+
+    queue = deque(affected)
+    while queue:
+        current = queue.popleft()
+        for consumer in consumers_of.get(current, ()):
+            if consumer not in affected:
+                affected.add(consumer)
+                queue.append(consumer)
 
     return sorted(affected)

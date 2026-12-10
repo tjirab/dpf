@@ -10,6 +10,7 @@ MODEL (
 );
 
 SELECT
-  id,
-  sample_value
-FROM {{ schema_name }}.stg_{{ product_name }}
+{% for col in select_columns %}
+  {{ col }}{{ "," if not loop.last else "" }}
+{% endfor %}
+FROM {{ source_relation }}

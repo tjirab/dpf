@@ -14,6 +14,19 @@ from dpf import __version__
 ProdEngine = Literal["snowflake", "bigquery", "postgres", "motherduck"]
 _DPF_SPEC_RE = re.compile(r"^dpf(?:\s|$|[<>=!~@\[])", re.IGNORECASE)
 _VERSION_OP_RE = re.compile(r"^(?:>=|<=|==|!=|~=|===|>|<)")
+_CONSUME_REF_RE = re.compile(r"^([a-z][a-z0-9_]*)/([a-z][a-z0-9_]*)\.([a-z][a-z0-9_]*)$")
+
+
+def parse_consume_ref(ref: str) -> tuple[str, str]:
+    """Parse '<domain>/<name>.<mart>' into ('<domain>/<name>', '<mart>')."""
+    match = _CONSUME_REF_RE.match(ref.strip())
+    if not match:
+        raise ValueError(
+            f"Invalid consumes reference '{ref}': expected '<domain>/<name>.<mart>' "
+            "(lowercase snake_case)"
+        )
+    domain, name, mart = match.groups()
+    return f"{domain}/{name}", mart
 
 
 class _StrictModel(BaseModel):
@@ -160,7 +173,17 @@ class DataProduct(_StrictModel):
     kind: Literal["DataProduct"] = "DataProduct"
     managed: bool = True
     metadata: ProductMetadata
+    consumes: list[str] = Field(default_factory=list)
     capabilities: ProductCapabilities
+
+    @field_validator("consumes")
+    @classmethod
+    def _validate_consumes_refs(cls, value: list[str]) -> list[str]:
+        normalized: list[str] = []
+        for ref in value:
+            upstream_id, mart = parse_consume_ref(ref)
+            normalized.append(f"{upstream_id}.{mart}")
+        return normalized
 
     @field_validator("capabilities")
     @classmethod
