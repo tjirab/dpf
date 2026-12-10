@@ -10,19 +10,56 @@ import duckdb
 PRODUCT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = PRODUCT_ROOT / "local_data" / "warehouse.duckdb"
 DEFAULT_EXPORT_DIR = PRODUCT_ROOT / "local_data" / "exports"
+
+
+def _read_mart_rows(query: str) -> Iterator[dict]:
+    env = os.environ.get("DPF_ENV", "local")
+    if env == "local":
+        db_path = Path(os.environ.get("DPF_LOCAL_DUCKDB_PATH", str(DEFAULT_DB_PATH)))
+        if not db_path.exists():
+            raise FileNotFoundError(f"DuckDB warehouse not found at {db_path}")
+        with duckdb.connect(str(db_path), read_only=True) as conn:
+            rel = conn.execute(query)
+            cols = [desc[0] for desc in rel.description]
+            for row in rel.fetchall():
+                yield dict(zip(cols, row, strict=True))
+        return
+{% if prod_engine == "postgres" %}
+
+    import psycopg2
+
+    with psycopg2.connect(
+        host=os.environ.get("DPF_PG_HOST", "localhost"),
+        port=int(os.environ.get("DPF_PG_PORT", "5432")),
+        user=os.environ.get("DPF_PG_USER", ""),
+        password=os.environ.get("DPF_PG_PASSWORD", ""),
+        dbname=os.environ.get("DPF_PG_DATABASE", ""),
+    ) as conn:
+        with conn.cursor() as cur:
+            cur.execute(query)
+            cols = [desc[0] for desc in cur.description]
+            for row in cur.fetchall():
+                yield dict(zip(cols, row, strict=True))
+{% elif prod_engine == "motherduck" %}
+
+    md_db = os.environ.get("DPF_MOTHERDUCK_DATABASE", "md:analytics")
+    with duckdb.connect(md_db, read_only=True) as conn:
+        rel = conn.execute(query)
+        cols = [desc[0] for desc in rel.description]
+        for row in rel.fetchall():
+            yield dict(zip(cols, row, strict=True))
+{% else %}
+
+    raise NotImplementedError(
+        "Prod export read for prodEngine='{{ prod_engine }}' requires a configured warehouse reader"
+    )
+{% endif %}
 {% for target in targets %}
 
 
 @dlt.resource(name="{{ target.from_mart }}", write_disposition="replace")
 def read_{{ target.from_mart }}() -> Iterator[dict]:
-    db_path = Path(os.environ.get("DPF_LOCAL_DUCKDB_PATH", str(DEFAULT_DB_PATH)))
-    if not db_path.exists():
-        raise FileNotFoundError(f"DuckDB warehouse not found at {db_path}")
-    with duckdb.connect(str(db_path), read_only=True) as conn:
-        rel = conn.execute("SELECT * FROM {{ schema_name }}.{{ target.from_mart }}")
-        cols = [desc[0] for desc in rel.description]
-        for row in rel.fetchall():
-            yield dict(zip(cols, row, strict=True))
+    yield from _read_mart_rows("SELECT * FROM {{ schema_name }}.{{ target.from_mart }}")
 {% endfor %}
 
 
