@@ -19,7 +19,7 @@ class CoreWorkspaceProvider:
         prod_extra = prod_engine if prod_engine != "motherduck" else None
 
         files: list[FileSpec] = []
-        shared_deps: list[str] = []
+        shared_deps: list[str] = ["duckdb>=1.3.2,<2.0"]
         member_packages: list[str] = []
 
         for product in workspace_ir.products:

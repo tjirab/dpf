@@ -564,11 +564,11 @@ def render_init_next_steps(
         f"[bold]Production engine:[/bold] {prod_engine}\n"
         f"[bold]Transformation engine:[/bold] {default_transform} (allowed: {allowed_str})\n\n"
         "[bold]Next steps:[/bold]\n"
-        "  1. [cyan]dpf add billing/invoices[/cyan]  — create your first data product\n"
-        "  2. [cyan]uv sync[/cyan]                   — install shared workspace dependencies\n"
-        "  3. [cyan]dpf dev billing/invoices[/cyan]  "
+        "  1. [cyan]dpf add billing/invoices --install[/cyan] "
+        "— create your first product & sync deps\n"
+        "  2. [cyan]dpf dev billing/invoices[/cyan]           "
         "— run local DuckDB ingest -> transform -> export\n"
-        "  4. [cyan]dpf check[/cyan]                 — verify policies, contracts & drift"
+        "  3. [cyan]dpf check[/cyan]                          — verify policies, contracts & drift"
     )
     console.print(Panel(body, title="Platform initialized", border_style="green", expand=False))
 

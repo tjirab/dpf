@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,7 @@ import yaml
 from click.shell_completion import get_completion_class
 from rich.console import Console
 from rich.markup import escape
+from rich.prompt import Confirm
 
 from dpf import __version__
 from dpf.affected import compute_affected_products
@@ -34,6 +36,7 @@ from dpf.runner import (
     eject_product,
     find_product,
     run_product_dev,
+    sync_workspace_dependencies,
 )
 from dpf.synthesizer import (
     SyncActionKind,
@@ -70,12 +73,29 @@ console = Console()
 _PRODUCT_ARG_RE = re.compile(r"^([a-z][a-z0-9_]*)/([a-z][a-z0-9_]*)$")
 
 
+def _install_workspace_deps(root: Path, *, verbose: bool = False) -> None:
+    try:
+        sync_workspace_dependencies(root, verbose=verbose)
+    except DevStepError as exc:
+        tail = exc.output.splitlines()[-15:] if exc.output else ["(no output captured)"]
+        render_error_panel(
+            console,
+            f"Dependency sync failed: {exc.step_name}",
+            tail,
+            f"Run `uv sync` directly in {root} to inspect the full error.",
+        )
+        raise SystemExit(EXIT_RUNTIME_ERROR) from exc
+    except FileNotFoundError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
 def _run_sync(
     root: Path,
     *,
     dry_run: bool = False,
     show_diff: bool = False,
     prune: bool = False,
+    install_deps: bool = False,
     output_format: OutputFormat = "table",
 ) -> dict[SyncActionKind, int]:
     platform = load_platform_config(root)
@@ -115,26 +135,33 @@ def _run_sync(
             if action.kind != SyncActionKind.UNCHANGED
         ]
     counts = apply_sync_plan(root, actions, dry_run=dry_run)
+    deps_synced = False
+    if install_deps and not dry_run:
+        if output_format == "table":
+            console.print("[cyan]Syncing workspace dependencies[/cyan] via `uv sync`...")
+        _install_workspace_deps(root)
+        deps_synced = True
 
     if output_format == "json":
-        emit_json(
-            {
-                "ok": True,
-                "dry_run": dry_run,
-                "prune": prune,
-                "counts": {k.value: v for k, v in counts.items()},
-                "actions": [
-                    {
-                        "path": a.relative_path.as_posix(),
-                        "ownership": a.ownership.value,
-                        "action": a.kind.value,
-                    }
-                    for a in actions
-                    if a.kind != SyncActionKind.UNCHANGED
-                ],
-                "orphaned_files": [o.relative_path.as_posix() for o in orphans],
-            }
-        )
+        payload: dict[str, Any] = {
+            "ok": True,
+            "dry_run": dry_run,
+            "prune": prune,
+            "counts": {k.value: v for k, v in counts.items()},
+            "actions": [
+                {
+                    "path": a.relative_path.as_posix(),
+                    "ownership": a.ownership.value,
+                    "action": a.kind.value,
+                }
+                for a in actions
+                if a.kind != SyncActionKind.UNCHANGED
+            ],
+            "orphaned_files": [o.relative_path.as_posix() for o in orphans],
+        }
+        if install_deps:
+            payload["deps_synced"] = deps_synced
+        emit_json(payload)
         return counts
 
     if output_format == "txt":
@@ -178,6 +205,8 @@ def _run_sync(
             [o.relative_path.as_posix() for o in orphans],
             "Run `dpf sync --prune` to remove stale managed files.",
         )
+    if deps_synced:
+        console.print("  [green]✓[/green] Workspace dependencies synced.")
     return counts
 
 
@@ -308,6 +337,12 @@ def init(
 @click.option("--export/--no-export", "with_export", default=True, show_default=True)
 @click.option("--sync/--no-sync", "do_sync", default=True, show_default=True)
 @click.option(
+    "--install/--no-install",
+    "install_deps",
+    default=None,
+    help="Run `uv sync` after synthesizing workspace dependencies.",
+)
+@click.option(
     "--interactive/--non-interactive",
     default=None,
     help="Force or disable interactive prompts.",
@@ -322,6 +357,7 @@ def add(
     transform_engine: str | None,
     with_export: bool,
     do_sync: bool,
+    install_deps: bool | None,
     interactive: bool | None,
 ) -> None:
     """Add a new data product (<domain>/<name>) and synthesize its files."""
@@ -455,6 +491,21 @@ def add(
 
     if do_sync:
         _run_sync(root)
+        if install_deps is None and should_prompt(interactive) and shutil.which("uv"):
+            install_deps = Confirm.ask(
+                "Install/sync workspace dependencies now with `uv sync`?",
+                default=True,
+            )
+        if install_deps:
+            console.print("[cyan]Installing workspace dependencies[/cyan] via `uv sync`...")
+            _install_workspace_deps(root)
+            console.print("  [green]✓[/green] Workspace dependencies synced.")
+        elif not (root / ".venv" / "bin" / "python").is_file():
+            console.print(
+                f"[dim]Next: run[/dim] [cyan]uv sync[/cyan] [dim](or[/dim] "
+                f"[cyan]dpf sync --install[/cyan][dim]) to install dependencies, then[/dim] "
+                f"[cyan]dpf dev {domain}/{name}[/cyan][dim].[/dim]"
+            )
 
 
 @main.command()
@@ -466,12 +517,19 @@ def add(
     is_flag=True,
     help="Delete orphaned managed files no longer declared in manifests.",
 )
+@click.option(
+    "--install",
+    "install_deps",
+    is_flag=True,
+    help="Run `uv sync` after syncing files (ignored with --dry-run).",
+)
 @with_output_options
 def sync(
     root_dir: Path,
     dry_run: bool,
     show_diff: bool,
     prune: bool,
+    install_deps: bool,
     output_format: OutputFormat,
 ) -> None:
     """Synthesize managed files and scaffold missing user files across the monorepo."""
@@ -480,6 +538,7 @@ def sync(
         dry_run=dry_run,
         show_diff=show_diff,
         prune=prune,
+        install_deps=install_deps,
         output_format=output_format,
     )
 
@@ -677,6 +736,12 @@ def doctor(root_dir: Path, output_format: OutputFormat) -> None:
 )
 @click.option("--test-only", is_flag=True, help="Run transformation tests only.")
 @click.option("--verbose", is_flag=True, help="Stream raw subprocess output directly.")
+@click.option(
+    "--sync-deps/--no-sync-deps",
+    default=True,
+    show_default=True,
+    help="Automatically run `uv sync` if .venv or required product dependencies are missing.",
+)
 def dev(
     product: str,
     root_dir: Path,
@@ -685,9 +750,15 @@ def dev(
     capture_schema: bool,
     test_only: bool,
     verbose: bool,
+    sync_deps: bool,
 ) -> None:
     """Run local DuckDB ingest -> schema capture -> transform -> export for <domain>/<name>."""
     root = root_dir.resolve()
+
+    def _on_deps_sync(missing: list[str]) -> None:
+        console.print(
+            f"[cyan]Syncing workspace dependencies[/cyan] ({', '.join(missing)}) via `uv sync`..."
+        )
 
     def _on_start(idx: int, total: int, name: str) -> None:
         console.print(f"[cyan][{idx}/{total}][/cyan] {name}...")
@@ -704,6 +775,8 @@ def dev(
             capture_schema=capture_schema,
             test_only=test_only,
             verbose=verbose,
+            sync_deps=sync_deps,
+            on_deps_sync=_on_deps_sync,
             on_step_start=_on_start,
             on_step_done=_on_done,
         )
