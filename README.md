@@ -17,8 +17,11 @@ Instead of wrapping data tools in a leaky runtime abstraction, `dpf` compiles de
 ## 5-Minute Quickstart
 
 ```bash
-# Install dpf
-uv tool install /path/to/dpf
+# Install latest release from GitHub (or use `--edge` / `dpf upgrade` later)
+uv tool install git+https://github.com/tjirab/dpf.git
+
+# Upgrade an existing local installation to the latest GitHub release
+dpf upgrade
 
 # 1. Initialize a platform monorepo (interactive onboarding or flags)
 mkdir my-data-platform && cd my-data-platform
@@ -50,6 +53,7 @@ dpf check
 | `dpf affected [--json]` | Detect `<domain>/<name>` products impacted by git diff or `--changed-file`. |
 | `dpf eject <domain>/<name>` | Strip managed headers and set `managed: false` so the product becomes standalone. |
 | `dpf plugins` | List registered product and horizontal workspace provider plugins. |
+| `dpf upgrade [--check] [--edge] [--version TAG]` | Install or upgrade the local `dpf` CLI to the latest GitHub release (or `--edge` for `main`). |
 
 ---
 
