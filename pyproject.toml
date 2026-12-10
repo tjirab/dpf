@@ -20,6 +20,7 @@ dlt = "dpf.providers.dlt:DltIngestionProvider"
 
 [project.entry-points."dpf.providers.transformation"]
 sqlmesh = "dpf.providers.sqlmesh:SqlmeshTransformationProvider"
+dbt = "dpf.providers.dbt:DbtTransformationProvider"
 
 [project.entry-points."dpf.providers.export"]
 dlt = "dpf.providers.dlt:DltExportProvider"

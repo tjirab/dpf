@@ -111,7 +111,8 @@ def _safe_env(root: Path, db_path: Path) -> dict[str, str]:
     env.setdefault("DPF_ENV", "local")
     env["DPF_LOCAL_DUCKDB_PATH"] = str(db_path)
     try:
-        (Path.home() / ".sqlmesh").exists()
+        for marker in (".sqlmesh", ".dbt"):
+            (Path.home() / marker).exists()
     except PermissionError:
         fallback_home = root / "local_data" / ".home"
         fallback_home.mkdir(parents=True, exist_ok=True)
@@ -240,29 +241,56 @@ def run_product_dev(
 
     if caps.transformation:
         transform_dir = str(product_dir / "transform")
-        planned.append(
-            (
-                "SQLMesh tests",
-                lambda td=transform_dir: _run_subprocess(
-                    "SQLMesh tests",
-                    [sqlmesh_exe, "-p", td, "test"],
-                    env=env,
-                    verbose=verbose,
-                ),
-            )
-        )
-        if not test_only:
+        if caps.transformation.provider == "dbt":
+            dbt_exe = str(Path(py_exe).parent / "dbt")
+            if test_only:
+                planned.append(
+                    (
+                        "dbt tests",
+                        lambda td=transform_dir: _run_subprocess(
+                            "dbt tests",
+                            [dbt_exe, "test", "--project-dir", td, "--profiles-dir", td],
+                            env=env,
+                            verbose=verbose,
+                        ),
+                    )
+                )
+            else:
+                planned.append(
+                    (
+                        "dbt build",
+                        lambda td=transform_dir: _run_subprocess(
+                            "dbt build",
+                            [dbt_exe, "build", "--project-dir", td, "--profiles-dir", td],
+                            env=env,
+                            verbose=verbose,
+                        ),
+                    )
+                )
+        else:
             planned.append(
                 (
-                    "SQLMesh plan & audits",
+                    "SQLMesh tests",
                     lambda td=transform_dir: _run_subprocess(
-                        "SQLMesh plan & audits",
-                        [sqlmesh_exe, "-p", td, "plan", "--no-prompts", "--auto-apply"],
+                        "SQLMesh tests",
+                        [sqlmesh_exe, "-p", td, "test"],
                         env=env,
                         verbose=verbose,
                     ),
                 )
             )
+            if not test_only:
+                planned.append(
+                    (
+                        "SQLMesh plan & audits",
+                        lambda td=transform_dir: _run_subprocess(
+                            "SQLMesh plan & audits",
+                            [sqlmesh_exe, "-p", td, "plan", "--no-prompts", "--auto-apply"],
+                            env=env,
+                            verbose=verbose,
+                        ),
+                    )
+                )
 
     if caps.export and not skip_export and not test_only:
         planned.append(
@@ -291,6 +319,30 @@ def run_product_dev(
             )
         )
     return DevRunResult(product=product_id, steps=results)
+
+
+def _doctor_packages_for_workspace(root: Path) -> tuple[str, ...]:
+    """Determine expected workspace Python packages from platform.yaml and products."""
+    packages: list[str] = ["dlt"]
+    engines: list[str] = []
+    try:
+        platform = load_platform_config(root)
+        engines.extend(platform.providers.transformation.allowed)
+        for product in discover_products(root):
+            t_cap = product.manifest.capabilities.transformation
+            if t_cap is not None and t_cap.provider not in engines:
+                engines.append(t_cap.provider)
+    except (FileNotFoundError, ValueError, yaml.YAMLError):
+        engines = ["sqlmesh"]
+
+    if "sqlmesh" in engines:
+        packages.append("sqlmesh")
+    if "dbt" in engines:
+        packages.extend(["dbt-core", "dbt-duckdb"])
+    if "sqlmesh" not in engines and "dbt" not in engines:
+        packages.append("sqlmesh")
+    packages.append("duckdb")
+    return tuple(packages)
 
 
 def collect_doctor_checks(root: Path, *, python_bin: str | None = None) -> list[DoctorCheck]:
@@ -334,7 +386,7 @@ def collect_doctor_checks(root: Path, *, python_bin: str | None = None) -> list[
             )
         else:
             checks.append(DoctorCheck(name="workspace .venv", ok=True, detail=target_py))
-            for pkg in ("dlt", "sqlmesh", "duckdb"):
+            for pkg in _doctor_packages_for_workspace(root):
                 proc = subprocess.run(
                     [
                         target_py,

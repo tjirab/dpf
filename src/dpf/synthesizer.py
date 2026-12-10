@@ -25,6 +25,8 @@ _IGNORED_SCAN_DIRS = frozenset(
         ".mypy_cache",
         ".sqlmesh",
         ".cache",
+        "target",
+        "dbt_packages",
         "local_data",
         "logs",
     }

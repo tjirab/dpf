@@ -28,8 +28,12 @@ jobs:
           uv run python {{ product_path }}/ingest/pipeline.py
 {% endif %}
 {% if has_transformation %}
+{% if transformation_provider == "dbt" %}
+          uv run dbt build --project-dir {{ product_path }}/transform --profiles-dir {{ product_path }}/transform
+{% else %}
           uv run sqlmesh -p {{ product_path }}/transform test
           uv run sqlmesh -p {{ product_path }}/transform plan --no-prompts --auto-apply
+{% endif %}
 {% endif %}
 {% if has_export %}
           uv run python {{ product_path }}/export/pipeline.py

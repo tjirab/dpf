@@ -1,0 +1,5 @@
+SELECT
+{% for col in select_columns %}
+  {{ col }}{{ "," if not loop.last else "" }}
+{% endfor %}
+FROM {{ source_expr }}

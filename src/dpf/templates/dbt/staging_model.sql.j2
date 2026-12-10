@@ -1,0 +1,4 @@
+SELECT
+  id,
+  sample_value
+FROM {{ "{{" }} source('{{ raw_schema }}', '{{ primary_table }}') {{ "}}" }}

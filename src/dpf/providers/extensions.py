@@ -42,6 +42,9 @@ class DagsterWorkspaceProvider:
                         "depends_on": depends_on,
                         "has_ingestion": caps.ingestion is not None,
                         "has_transformation": caps.transformation is not None,
+                        "transformation_provider": (
+                            caps.transformation.provider if caps.transformation else None
+                        ),
                         "has_export": caps.export is not None,
                         "has_bi": caps.bi is not None,
                     }

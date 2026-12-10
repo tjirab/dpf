@@ -1,0 +1,22 @@
+version: 2
+
+{% if sources %}
+sources:
+{% for src in sources %}
+  - name: {{ src.name }}
+    schema: {{ src.schema_name }}
+    tables:
+{% for tbl in src.tables %}
+      - name: {{ tbl.name }}
+{% if tbl.columns %}
+        columns:
+{% for col_name, col_type in tbl.columns.items() %}
+          - name: {{ col_name }}
+            data_type: {{ col_type }}
+{% endfor %}
+{% endif %}
+{% endfor %}
+{% endfor %}
+{% else %}
+sources: []
+{% endif %}
