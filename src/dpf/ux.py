@@ -13,23 +13,18 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import click
-from rich.console import Console, Group
-from rich.live import Live
-from rich.panel import Panel
-from rich.prompt import Confirm, Prompt
-from rich.syntax import Syntax
-from rich.table import Table
-from rich.text import Text
 
-from dpf.engine import resolve_workspace
-from dpf.models import LoadedProduct, PlatformConfig
-from dpf.plugins import DiscoveredPlugin
-from dpf.policy import validate_workspace
-from dpf.runner import DoctorCheck
-from dpf.synthesizer import SyncAction, SyncActionKind, check_managed_drift
+if TYPE_CHECKING:
+    from rich.console import Console, Group
+    from rich.table import Table
+
+    from dpf.models import LoadedProduct, PlatformConfig
+    from dpf.plugins import DiscoveredPlugin
+    from dpf.runner import DoctorCheck
+    from dpf.synthesizer import SyncAction
 
 EXIT_OK = 0
 EXIT_RUNTIME_ERROR = 1
@@ -68,6 +63,30 @@ class SelectOption:
     label: str
     description: str = ""
     checked: bool = False
+
+
+def __getattr__(name: str) -> Any:
+    if name in ("Prompt", "Confirm"):
+        from rich import prompt as rich_prompt
+
+        attr = getattr(rich_prompt, name)
+        globals()[name] = attr
+        return attr
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _prompt_cls() -> Any:
+    return sys.modules[__name__].Prompt
+
+
+def _confirm_cls() -> Any:
+    return sys.modules[__name__].Confirm
+
+
+def _default_console() -> Console:
+    from rich.console import Console
+
+    return Console()
 
 
 def with_output_options(func: Callable[..., Any]) -> Callable[..., Any]:
@@ -114,12 +133,16 @@ def should_prompt(interactive: bool | None, *, json_output: bool = False) -> boo
 def render_diff(console: Console, diff_text: str) -> None:
     """Render colorized unified diff output."""
     if diff_text.strip():
+        from rich.syntax import Syntax
+
         console.print(Syntax(diff_text.rstrip(), "diff", theme="ansi_dark"))
 
 
 def _render_status_panel(
     console: Console, title: str, lines: list[str], hint: str, *, border_style: str
 ) -> None:
+    from rich.panel import Panel
+
     body = "\n".join(lines)
     if hint:
         body += f"\n\n[bold yellow]Hint:[/bold yellow] {hint}"
@@ -137,6 +160,8 @@ def render_warning_panel(console: Console, title: str, lines: list[str], hint: s
 
 
 def _make_table(title: str, columns: list[tuple[str, bool]]) -> Table:
+    from rich.table import Table
+
     table = Table(title=title)
     for idx, (col_name, no_wrap) in enumerate(columns):
         style = "bold cyan" if idx == 0 else None
@@ -219,6 +244,8 @@ def render_affected_table(console: Console, products: list[str]) -> None:
 
 def render_sync_table(console: Console, actions: list[SyncAction], *, dry_run: bool) -> None:
     """Render pending or applied `dpf sync` actions as a Rich table."""
+    from dpf.synthesizer import SyncActionKind
+
     changed = [a for a in actions if a.kind != SyncActionKind.UNCHANGED]
     if not changed:
         return
@@ -246,6 +273,10 @@ def build_status_rows(
     root: Path, platform: PlatformConfig, products: list[LoadedProduct]
 ) -> list[dict[str, Any]]:
     """Collect per-product capability, drift, and policy summaries."""
+    from dpf.engine import resolve_workspace
+    from dpf.policy import validate_workspace
+    from dpf.synthesizer import check_managed_drift
+
     violations = validate_workspace(platform, products)
     _, specs = resolve_workspace(platform, products, root=root)
     drift_issues = check_managed_drift(root, specs)
@@ -338,6 +369,10 @@ def _render_menu_panel(
     error_msg: str = "",
 ) -> Group:
     """Build a Rich renderable for a cursor or checkbox selection menu."""
+    from rich.console import Group
+    from rich.table import Table
+    from rich.text import Text
+
     header = Text.assemble(
         ("? ", "bold cyan"),
         (title, "bold"),
@@ -375,6 +410,8 @@ def _drive_menu_keys(
     key_reader: Callable[[], str] | None = None,
 ) -> None:
     """Run an interactive Live menu loop until on_key returns True."""
+    from rich.live import Live
+
     reader_cm = nullcontext(key_reader) if key_reader is not None else _open_key_reader()
     with reader_cm as read_key:
         with Live(render_fn(), console=console, auto_refresh=False, transient=True) as live:
@@ -396,7 +433,7 @@ def select_one(
     key_reader: Callable[[], str] | None = None,
 ) -> str:
     """Interactively select one option using a cursor menu (with Prompt.ask fallback)."""
-    out = console or Console()
+    out = console or _default_console()
     values = [o.value for o in options]
     default_val = default if default in values else values[0]
 
@@ -422,7 +459,7 @@ def select_one(
         chosen = options[cursor]
     else:
         out.print(f"[bold]{title}[/bold]")
-        chosen_val = Prompt.ask(title, choices=values, default=default_val)
+        chosen_val = _prompt_cls().ask(title, choices=values, default=default_val)
         chosen = options[values.index(chosen_val)]
 
     out.print(f"[green]✓[/green] [bold]{title}:[/bold] [cyan]{chosen.label}[/cyan]")
@@ -439,7 +476,7 @@ def select_many(
     key_reader: Callable[[], str] | None = None,
 ) -> list[str]:
     """Interactively toggle multiple options via checkboxes (with Prompt.ask fallback)."""
-    out = console or Console()
+    out = console or _default_console()
     values = [o.value for o in options]
     valid_set = set(values)
     default_list = (
@@ -516,7 +553,7 @@ def _fallback_select_many(
     out.print(f"[bold]{title}[/bold] (options: {', '.join(valid_values)})")
     default_str = ",".join(defaults) if defaults else "none"
     while True:
-        raw = Prompt.ask(f"{title} (comma-separated)", default=default_str)
+        raw = _prompt_cls().ask(f"{title} (comma-separated)", default=default_str)
         cleaned = raw.strip()
         if cleaned.lower() in ("", "none") and "none" not in valid_set:
             chosen: list[str] = []
@@ -535,6 +572,8 @@ def _fallback_select_many(
 
 def render_init_onboarding(console: Console) -> None:
     """Display a welcoming onboarding banner for `dpf init`."""
+    from rich.panel import Panel
+
     body = (
         "Bootstrap a declarative data platform monorepo ([bold]platform.yaml[/bold]).\n"
         "• Local dev & CI run fast on [cyan]DuckDB[/cyan] via [bold]dpf dev[/bold]\n"
@@ -558,6 +597,8 @@ def render_init_next_steps(
     allowed_transforms: list[str],
 ) -> None:
     """Display platform summary and recommended next commands after `dpf init`."""
+    from rich.panel import Panel
+
     allowed_str = ", ".join(allowed_transforms)
     body = (
         f"[bold]Platform:[/bold] {platform_name}\n"
@@ -582,10 +623,10 @@ def prompt_init_options(
     console: Console | None = None,
 ) -> dict[str, Any]:
     """Interactively guide platform teams through `dpf init` configuration."""
-    out = console or Console()
+    out = console or _default_console()
     render_init_onboarding(out)
 
-    chosen_name = Prompt.ask("Platform name", default=name)
+    chosen_name = _prompt_cls().ask("Platform name", default=name)
 
     chosen_engine = select_one(
         "Production warehouse engine",
@@ -718,43 +759,45 @@ def prompt_add_options(
     """Interactively prompt for `dpf add` configuration."""
     chosen_product = product or ""
     while not _PRODUCT_ARG_RE.match(chosen_product):
-        chosen_product = Prompt.ask("Data product (<domain>/<name>)", default="billing/invoices")
+        chosen_product = _prompt_cls().ask(
+            "Data product (<domain>/<name>)", default="billing/invoices"
+        )
 
-    chosen_owner = Prompt.ask("Owner (email or @team)", default=owner)
-    raw_tags = Prompt.ask("Tags (comma-separated)", default=",".join(tags))
+    chosen_owner = _prompt_cls().ask("Owner (email or @team)", default=owner)
+    raw_tags = _prompt_cls().ask("Tags (comma-separated)", default=",".join(tags))
     chosen_tags = [t.strip() for t in raw_tags.split(",") if t.strip()] or ["core"]
 
-    enable_ingest = Confirm.ask("Enable ingestion capability (dlt)?", default=ingest)
+    enable_ingest = _confirm_cls().ask("Enable ingestion capability (dlt)?", default=ingest)
     source_type = "custom"
     source_name = chosen_product.replace("/", "_") + "_source"
     resources = [chosen_product.split("/")[1]]
     schedule: str | None = "0 * * * *"
 
     if enable_ingest:
-        source_type = Prompt.ask(
+        source_type = _prompt_cls().ask(
             "Ingestion source type", choices=["custom", "verified"], default="custom"
         )
-        source_name = Prompt.ask("Source name", default=source_name)
-        raw_res = Prompt.ask("Resources (comma-separated)", default=",".join(resources))
+        source_name = _prompt_cls().ask("Source name", default=source_name)
+        raw_res = _prompt_cls().ask("Resources (comma-separated)", default=",".join(resources))
         resources = [r.strip() for r in raw_res.split(",") if r.strip()] or resources
-        sched_val = Prompt.ask("Cron schedule (blank for none)", default="0 * * * *")
+        sched_val = _prompt_cls().ask("Cron schedule (blank for none)", default="0 * * * *")
         schedule = sched_val.strip() or None
 
     allowed = allowed_transforms or ["sqlmesh"]
     default_engine = default_transform if default_transform in allowed else allowed[0]
     engine_label = allowed[0] if len(allowed) == 1 else "/".join(allowed)
-    enable_transform = Confirm.ask(
+    enable_transform = _confirm_cls().ask(
         f"Enable transformation capability ({engine_label})?", default=transform
     )
     chosen_transform = default_engine
     if enable_transform and len(allowed) > 1:
-        chosen_transform = Prompt.ask(
+        chosen_transform = _prompt_cls().ask(
             "Transformation engine",
             choices=allowed,
             default=default_engine,
         )
 
-    enable_export = Confirm.ask("Enable export capability (dlt)?", default=with_export)
+    enable_export = _confirm_cls().ask("Enable export capability (dlt)?", default=with_export)
 
     return {
         "product": chosen_product,

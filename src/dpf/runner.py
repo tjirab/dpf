@@ -11,12 +11,10 @@ import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import yaml
-
-from dpf.engine import resolve_workspace
-from dpf.models import LoadedProduct, discover_products, load_platform_config
-from dpf.synthesizer import apply_sync_plan, compute_sync_plan, strip_managed_header
+if TYPE_CHECKING:
+    from dpf.models import LoadedProduct
 
 _DUCKDB_INTROSPECT_SCRIPT = """
 import json, sys, duckdb
@@ -106,6 +104,8 @@ class DevStepError(RuntimeError):
 
 def find_product(root: Path, product_id: str) -> LoadedProduct:
     """Locate a single LoadedProduct by '<domain>/<name>'."""
+    from dpf.models import discover_products
+
     for item in discover_products(root):
         if item.manifest.qualified_id == product_id:
             return item
@@ -275,6 +275,8 @@ def capture_raw_schemas(
         for table, cols in raw_tables.items()
     }
 
+    import yaml
+
     out_path = root / product.path / "schemas" / "raw.yaml"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"schema": raw_schema, "tables": normalized}
@@ -365,6 +367,10 @@ def run_product_dev(
         if capture_schema and product.manifest.managed:
 
             def _capture_and_sync() -> None:
+                from dpf.engine import resolve_workspace
+                from dpf.models import discover_products, load_platform_config
+                from dpf.synthesizer import apply_sync_plan, compute_sync_plan
+
                 capture_raw_schemas(root, product, db_path, python_bin=py_exe)
                 platform = load_platform_config(root)
                 products = discover_products(root)
@@ -457,6 +463,10 @@ def run_product_dev(
 
 def _doctor_packages_for_workspace(root: Path) -> tuple[str, ...]:
     """Determine expected workspace Python packages from platform.yaml and products."""
+    import yaml
+
+    from dpf.models import discover_products, load_platform_config
+
     packages: list[str] = []
     try:
         platform = load_platform_config(root)
@@ -548,6 +558,12 @@ def collect_doctor_checks(root: Path, *, python_bin: str | None = None) -> list[
 
 def eject_product(root: Path, product_id: str) -> list[Path]:
     """Disconnect a product from dpf sync/check and strip managed headers."""
+    import yaml
+
+    from dpf.engine import resolve_workspace
+    from dpf.models import discover_products, load_platform_config
+    from dpf.synthesizer import apply_sync_plan, compute_sync_plan, strip_managed_header
+
     product = find_product(root, product_id)
     product_dir = root / product.path
     manifest_path = product_dir / "data-product.yaml"
