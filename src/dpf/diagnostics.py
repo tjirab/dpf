@@ -1,0 +1,667 @@
+"""Workspace/product inspection (`dpf info`) and diagnostics (`dpf debug`)."""
+
+from __future__ import annotations
+
+import os
+import platform as platform_mod
+import re
+import shutil
+import subprocess
+import sys
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+
+from dpf import __version__
+from dpf.engine import resolve_workspace
+from dpf.ir import FileOwnership, WorkspaceIR
+from dpf.models import (
+    LoadedProduct,
+    PlatformConfig,
+    discover_products,
+    load_platform_config,
+)
+from dpf.plugins import list_registered_providers
+from dpf.policy import PolicyViolation, validate_workspace
+from dpf.runner import collect_doctor_checks, required_packages_for_product
+from dpf.synthesizer import DriftIssue, check_managed_drift, find_orphaned_managed_files
+from dpf.upgrade import detect_editable_install
+
+CheckStatus = Literal["ok", "warn", "fail"]
+
+_SENSITIVE_ENV_RE = re.compile(
+    r"(?:SECRET|TOKEN|PASSWORD|PASSWD|KEY|CREDENTIAL|AUTH)", re.IGNORECASE
+)
+_TRANSFORM_BINARIES: dict[str, str] = {
+    "sqlmesh": "sqlmesh",
+    "dbt": "dbt",
+}
+
+
+@dataclass(frozen=True)
+class DiagnosticCheck:
+    """Single categorized diagnostic check produced by `dpf debug`."""
+
+    category: str
+    name: str
+    status: CheckStatus
+    detail: str
+    hint: str = ""
+
+
+@dataclass(frozen=True)
+class DebugReport:
+    """Structured diagnostic report produced by `dpf debug`."""
+
+    environment: dict[str, Any]
+    env_vars: dict[str, str]
+    git: dict[str, Any]
+    checks: list[DiagnosticCheck]
+    workspace: dict[str, Any]
+    product: dict[str, Any] | None = None
+
+    @property
+    def ok(self) -> bool:
+        """Return True when no check has status 'fail'."""
+        return all(c.status != "fail" for c in self.checks)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the debug report to a JSON-compatible dictionary."""
+        payload: dict[str, Any] = {
+            "ok": self.ok,
+            "environment": self.environment,
+            "env_vars": self.env_vars,
+            "git": self.git,
+            "workspace": self.workspace,
+            "checks": [
+                {
+                    "category": c.category,
+                    "name": c.name,
+                    "status": c.status,
+                    "detail": c.detail,
+                    "hint": c.hint,
+                }
+                for c in self.checks
+            ],
+        }
+        if self.product is not None:
+            payload["product"] = self.product
+        return payload
+
+
+def collect_environment_info(root: Path) -> dict[str, Any]:
+    """Collect dpf installation, Python runtime, OS, and workspace venv details."""
+    editable_url = detect_editable_install()
+    venv_py = root / ".venv" / "bin" / "python"
+    return {
+        "dpf_version": __version__,
+        "install_mode": "editable" if editable_url else "package",
+        "install_source": editable_url or "installed",
+        "dpf_executable": shutil.which("dpf") or "not on PATH",
+        "python_version": (
+            f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+        ),
+        "python_executable": sys.executable,
+        "os": platform_mod.platform(),
+        "workspace_root": str(root),
+        "venv_path": str(venv_py),
+        "venv_exists": venv_py.is_file(),
+    }
+
+
+def collect_safe_env_vars(environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Collect sorted `DPF_*` environment variables with secret-like keys redacted."""
+    source = os.environ if environ is None else environ
+    result: dict[str, str] = {}
+    for key in sorted(source):
+        if not key.startswith("DPF_"):
+            continue
+        result[key] = "<redacted>" if _SENSITIVE_ENV_RE.search(key) else source[key]
+    return result
+
+
+def collect_git_info(root: Path) -> dict[str, Any]:
+    """Collect git branch, short commit, and dirty file count for `root`."""
+    git_exe = shutil.which("git")
+    if not git_exe:
+        return {"available": False}
+
+    inside = subprocess.run(
+        [git_exe, "-C", str(root), "rev-parse", "--is-inside-work-tree"],
+        capture_output=True,
+        text=True,
+    )
+    if inside.returncode != 0:
+        return {"available": False}
+
+    branch_proc = subprocess.run(
+        [git_exe, "-C", str(root), "rev-parse", "--abbrev-ref", "HEAD"],
+        capture_output=True,
+        text=True,
+    )
+    commit_proc = subprocess.run(
+        [git_exe, "-C", str(root), "rev-parse", "--short", "HEAD"],
+        capture_output=True,
+        text=True,
+    )
+    status_proc = subprocess.run(
+        [git_exe, "-C", str(root), "status", "--porcelain"],
+        capture_output=True,
+        text=True,
+    )
+    dirty_files = len([line for line in status_proc.stdout.splitlines() if line.strip()])
+    return {
+        "available": True,
+        "branch": branch_proc.stdout.strip() if branch_proc.returncode == 0 else "unborn",
+        "commit": commit_proc.stdout.strip() if commit_proc.returncode == 0 else "",
+        "dirty": dirty_files > 0,
+        "dirty_files": dirty_files,
+    }
+
+
+def collect_workspace_info(root: Path) -> dict[str, Any]:
+    """Collect dpf environment, registered plugins, and workspace platform metadata."""
+    plugins = [
+        {"group": item.group, "name": item.name, "source": item.source}
+        for item in list_registered_providers()
+    ]
+    info: dict[str, Any] = {
+        "environment": collect_environment_info(root),
+        "plugins": plugins,
+    }
+
+    if not (root / "platform.yaml").is_file():
+        info["workspace"] = {"initialized": False, "root": str(root)}
+        return info
+
+    platform = load_platform_config(root)
+    products = discover_products(root)
+    managed_count = sum(1 for p in products if p.manifest.managed)
+
+    info["workspace"] = {
+        "initialized": True,
+        "root": str(root),
+        "name": platform.metadata.name,
+        "api_version": platform.api_version,
+        "defaults": {
+            "prod_engine": platform.defaults.prod_engine,
+            "local_engine": platform.defaults.local_engine,
+            "python": platform.defaults.python,
+            "package_manager": platform.defaults.package_manager,
+            "dpf_version": platform.defaults.dpf_version,
+        },
+        "providers": {
+            "ingestion": {
+                "default": platform.providers.ingestion.default,
+                "allowed": list(platform.providers.ingestion.allowed),
+            },
+            "transformation": {
+                "default": platform.providers.transformation.default,
+                "allowed": list(platform.providers.transformation.allowed),
+            },
+            "export": {
+                "default": platform.providers.export.default,
+                "allowed": list(platform.providers.export.allowed),
+            },
+            "bi": {
+                "default": platform.providers.bi.default,
+                "allowed": list(platform.providers.bi.allowed),
+            },
+        },
+        "policies": {
+            "require_owner": platform.policies.require_owner,
+            "require_domain_tag": platform.policies.require_domain_tag,
+            "enforce_managed_check_in_ci": platform.policies.enforce_managed_check_in_ci,
+            "require_mart_contracts": platform.policies.require_mart_contracts,
+            "generate_codeowners": platform.policies.generate_codeowners,
+            "generate_dagster": platform.policies.generate_dagster,
+            "generate_catalog": platform.policies.generate_catalog,
+            "allowed_export_destinations": platform.policies.allowed_export_destinations,
+        },
+        "product_counts": {
+            "total": len(products),
+            "managed": managed_count,
+            "ejected": len(products) - managed_count,
+        },
+        "products": [p.manifest.qualified_id for p in products],
+    }
+    return info
+
+
+def _build_product_info(
+    root: Path,
+    platform: PlatformConfig,
+    target: LoadedProduct,
+    wir: WorkspaceIR,
+    violations: list[PolicyViolation],
+    drift_issues: list[DriftIssue],
+) -> dict[str, Any]:
+    """Assemble detailed metadata, IR contracts, local state, and health for one product."""
+    dp = target.manifest
+    pir = next(p for p in wir.products if p.manifest.qualified_id == dp.qualified_id)
+    caps = dp.capabilities
+
+    cap_summary: dict[str, Any] = {
+        "ingestion": None,
+        "transformation": None,
+        "export": None,
+        "bi": None,
+    }
+    if caps.ingestion is not None:
+        cap_summary["ingestion"] = {
+            "provider": caps.ingestion.provider,
+            "source_type": caps.ingestion.source.type,
+            "source_name": caps.ingestion.source.name,
+            "resources": list(caps.ingestion.source.resources),
+            "write_disposition": caps.ingestion.source.write_disposition,
+            "primary_key": caps.ingestion.source.primary_key,
+            "schedule": caps.ingestion.schedule,
+        }
+    if caps.transformation is not None:
+        cap_summary["transformation"] = {
+            "provider": caps.transformation.provider,
+            "dialect": caps.transformation.dialect,
+            "marts": [
+                {
+                    "name": mart.name,
+                    "unique_key": list(mart.contract.unique_key),
+                    "not_null": list(mart.contract.not_null),
+                }
+                for mart in caps.transformation.marts
+            ],
+        }
+    if caps.export is not None:
+        cap_summary["export"] = {
+            "provider": caps.export.provider,
+            "targets": [
+                {
+                    "name": t.name,
+                    "from_mart": t.from_mart,
+                    "destination": t.destination,
+                    "format": t.format,
+                }
+                for t in caps.export.targets
+            ],
+        }
+    if caps.bi is not None:
+        cap_summary["bi"] = {
+            "provider": caps.bi.provider,
+            "title": caps.bi.title,
+            "port": caps.bi.port,
+        }
+
+    product_dir = root / target.path
+    db_path = product_dir / "local_data" / "warehouse.duckdb"
+    duckdb_exists = db_path.is_file()
+    duckdb_size_bytes = db_path.stat().st_size if duckdb_exists else 0
+    raw_schema_exists = (product_dir / "schemas" / "raw.yaml").is_file()
+    secrets_present = (product_dir / ".dlt" / "secrets.toml").is_file()
+
+    product_prefix = f"{target.path.as_posix()}/"
+    drift_count = sum(
+        1 for d in drift_issues if d.relative_path.as_posix().startswith(product_prefix)
+    )
+    policy_violation_count = sum(1 for v in violations if v.scope == dp.qualified_id)
+
+    return {
+        "platform": platform.metadata.name,
+        "prod_engine": platform.defaults.prod_engine,
+        "product": dp.qualified_id,
+        "path": target.path.as_posix(),
+        "package_name": pir.package_name,
+        "managed": dp.managed,
+        "owner": dp.metadata.owner or "-",
+        "tags": list(dp.metadata.tags),
+        "consumes": list(dp.consumes),
+        "capabilities": cap_summary,
+        "dependencies": list(pir.dependencies),
+        "required_packages": list(required_packages_for_product(target)),
+        "exposed_datasets": [
+            {
+                "schema_name": ds.schema_name,
+                "table_names": list(ds.table_names),
+                "captured_tables": sorted(ds.table_columns),
+            }
+            for ds in pir.exposed_datasets
+        ],
+        "exposed_marts": [
+            {
+                "schema_name": mart.schema_name,
+                "name": mart.name,
+                "unique_key": list(mart.unique_key),
+                "not_null": list(mart.not_null),
+            }
+            for mart in pir.exposed_marts
+        ],
+        "consumed_marts": [
+            {"schema_name": mart.schema_name, "name": mart.name}
+            for mart in pir.consumed_marts
+        ],
+        "local_state": {
+            "duckdb_path": db_path.relative_to(root).as_posix(),
+            "duckdb_exists": duckdb_exists,
+            "duckdb_size_bytes": duckdb_size_bytes,
+            "raw_schema_captured": raw_schema_exists,
+            "raw_schema_tables": sorted(pir.raw_schemas),
+            "secrets_file_present": secrets_present,
+        },
+        "files": {
+            "managed": sum(1 for f in pir.files if f.ownership == FileOwnership.MANAGED),
+            "scaffold": sum(1 for f in pir.files if f.ownership == FileOwnership.SCAFFOLD),
+            "drift_count": drift_count,
+            "policy_violation_count": policy_violation_count,
+        },
+    }
+
+
+def collect_product_info(root: Path, product_id: str) -> dict[str, Any]:
+    """Collect detailed configuration, IR wiring, and local state for `<domain>/<name>`."""
+    platform = load_platform_config(root)
+    products = discover_products(root)
+    target = next((p for p in products if p.manifest.qualified_id == product_id), None)
+    if target is None:
+        raise FileNotFoundError(
+            f"Data product '{product_id}' not found under {root / 'products'}"
+        )
+
+    violations = validate_workspace(platform, products)
+    wir, specs = resolve_workspace(platform, products, root=root)
+    drift_issues = check_managed_drift(root, specs)
+    return _build_product_info(root, platform, target, wir, violations, drift_issues)
+
+
+def collect_debug_report(
+    root: Path,
+    *,
+    product_id: str | None = None,
+    python_bin: str | None = None,
+) -> DebugReport:
+    """Run toolchain, workspace, and optional product diagnostics without leaking secrets."""
+    environment = collect_environment_info(root)
+    env_vars = collect_safe_env_vars()
+    git_info = collect_git_info(root)
+    checks: list[DiagnosticCheck] = [
+        DiagnosticCheck(
+            category="toolchain",
+            name=chk.name,
+            status="ok" if chk.ok else "fail",
+            detail=chk.detail,
+            hint=chk.hint,
+        )
+        for chk in collect_doctor_checks(root, python_bin=python_bin)
+    ]
+
+    platform_path = root / "platform.yaml"
+    if not platform_path.is_file():
+        checks.append(
+            DiagnosticCheck(
+                category="workspace",
+                name="platform.yaml",
+                status="fail" if product_id is not None else "warn",
+                detail=f"not found at {platform_path}",
+                hint="Run `dpf init` in this directory or pass `--path <monorepo-root>`.",
+            )
+        )
+        return DebugReport(
+            environment=environment,
+            env_vars=env_vars,
+            git=git_info,
+            checks=checks,
+            workspace={"initialized": False, "root": str(root)},
+        )
+
+    try:
+        platform = load_platform_config(root)
+    except (ValueError, yaml.YAMLError) as exc:
+        checks.append(
+            DiagnosticCheck(
+                category="workspace",
+                name="platform.yaml",
+                status="fail",
+                detail=str(exc),
+                hint="Fix syntax/schema errors in platform.yaml.",
+            )
+        )
+        return DebugReport(
+            environment=environment,
+            env_vars=env_vars,
+            git=git_info,
+            checks=checks,
+            workspace={"initialized": True, "valid": False, "error": str(exc)},
+        )
+
+    checks.append(
+        DiagnosticCheck(
+            category="workspace",
+            name="platform.yaml",
+            status="ok",
+            detail=f"{platform.metadata.name} (prodEngine={platform.defaults.prod_engine})",
+        )
+    )
+
+    try:
+        products = discover_products(root)
+    except (ValueError, yaml.YAMLError) as exc:
+        checks.append(
+            DiagnosticCheck(
+                category="workspace",
+                name="manifests",
+                status="fail",
+                detail=str(exc),
+                hint="Fix invalid data-product.yaml manifest(s).",
+            )
+        )
+        return DebugReport(
+            environment=environment,
+            env_vars=env_vars,
+            git=git_info,
+            checks=checks,
+            workspace={
+                "initialized": True,
+                "valid": False,
+                "name": platform.metadata.name,
+                "error": str(exc),
+            },
+        )
+
+    checks.append(
+        DiagnosticCheck(
+            category="workspace",
+            name="manifests",
+            status="ok",
+            detail=f"{len(products)} data product(s) discovered",
+        )
+    )
+
+    violations = validate_workspace(platform, products)
+    wir, specs = resolve_workspace(platform, products, root=root)
+    drift_issues = check_managed_drift(root, specs)
+    orphans = find_orphaned_managed_files(root, specs)
+    plugins = list_registered_providers()
+
+    checks.append(
+        DiagnosticCheck(
+            category="workspace",
+            name="policies",
+            status="ok" if not violations else "fail",
+            detail=(
+                "0 violation(s)"
+                if not violations
+                else f"{len(violations)} violation(s): "
+                + "; ".join(f"[{v.scope}] {v.message}" for v in violations[:3])
+            ),
+            hint="" if not violations else "Run `dpf check` for full policy details.",
+        )
+    )
+    checks.append(
+        DiagnosticCheck(
+            category="workspace",
+            name="managed drift",
+            status="ok" if not drift_issues else "fail",
+            detail=(
+                "clean"
+                if not drift_issues
+                else f"{len(drift_issues)} drifted file(s): "
+                + ", ".join(d.relative_path.as_posix() for d in drift_issues[:3])
+            ),
+            hint="" if not drift_issues else "Run `dpf sync` or `dpf check --diff`.",
+        )
+    )
+    checks.append(
+        DiagnosticCheck(
+            category="workspace",
+            name="orphaned files",
+            status="ok" if not orphans else "warn",
+            detail=(
+                "none"
+                if not orphans
+                else f"{len(orphans)} orphaned file(s): "
+                + ", ".join(o.relative_path.as_posix() for o in orphans[:3])
+            ),
+            hint="" if not orphans else "Run `dpf sync --prune` to clean up.",
+        )
+    )
+
+    workspace_summary = {
+        "initialized": True,
+        "valid": True,
+        "name": platform.metadata.name,
+        "prod_engine": platform.defaults.prod_engine,
+        "product_count": len(products),
+        "plugin_count": len(plugins),
+        "policy_violations": [
+            {"scope": v.scope, "message": v.message} for v in violations
+        ],
+        "drift_issues": [
+            {"path": d.relative_path.as_posix(), "reason": d.reason} for d in drift_issues
+        ],
+        "orphaned_files": [
+            {"path": o.relative_path.as_posix(), "reason": o.reason} for o in orphans
+        ],
+    }
+
+    product_info: dict[str, Any] | None = None
+    if product_id is not None:
+        target = next((p for p in products if p.manifest.qualified_id == product_id), None)
+        if target is None:
+            checks.append(
+                DiagnosticCheck(
+                    category="product",
+                    name=f"product:{product_id}",
+                    status="fail",
+                    detail=f"not found under {root / 'products'}",
+                    hint="Run `dpf status` to list available products.",
+                )
+            )
+            return DebugReport(
+                environment=environment,
+                env_vars=env_vars,
+                git=git_info,
+                checks=checks,
+                workspace=workspace_summary,
+                product=None,
+            )
+
+        product_info = _build_product_info(
+            root, platform, target, wir, violations, drift_issues
+        )
+        dp = target.manifest
+        local_state = product_info["local_state"]
+
+        checks.append(
+            DiagnosticCheck(
+                category="product",
+                name="product manifest",
+                status="ok",
+                detail=f"{dp.qualified_id} ({'managed' if dp.managed else 'ejected'})",
+            )
+        )
+        checks.append(
+            DiagnosticCheck(
+                category="product",
+                name="local duckdb",
+                status="ok" if local_state["duckdb_exists"] else "warn",
+                detail=(
+                    f"{local_state['duckdb_path']} ({local_state['duckdb_size_bytes']} bytes)"
+                    if local_state["duckdb_exists"]
+                    else f"not built ({local_state['duckdb_path']})"
+                ),
+                hint=(
+                    ""
+                    if local_state["duckdb_exists"]
+                    else f"Run `dpf dev {product_id}` to build local DuckDB state."
+                ),
+            )
+        )
+        if dp.capabilities.ingestion is not None:
+            table_count = len(local_state["raw_schema_tables"])
+            checks.append(
+                DiagnosticCheck(
+                    category="product",
+                    name="raw schema",
+                    status="ok" if local_state["raw_schema_captured"] else "warn",
+                    detail=(
+                        f"captured ({table_count} table(s))"
+                        if local_state["raw_schema_captured"]
+                        else "not captured (schemas/raw.yaml missing)"
+                    ),
+                    hint=(
+                        ""
+                        if local_state["raw_schema_captured"]
+                        else f"Run `dpf dev {product_id}` or `dpf capture-schema {product_id}`."
+                    ),
+                )
+            )
+
+        venv_py = root / ".venv" / "bin" / "python"
+        target_py = python_bin or (str(venv_py) if venv_py.is_file() else "")
+        if dp.capabilities.transformation is not None and target_py:
+            provider = dp.capabilities.transformation.provider
+            bin_name = _TRANSFORM_BINARIES.get(provider)
+            if bin_name is not None:
+                bin_path = Path(target_py).parent / bin_name
+                checks.append(
+                    DiagnosticCheck(
+                        category="product",
+                        name="transform binary",
+                        status="ok" if bin_path.is_file() else "fail",
+                        detail=(
+                            str(bin_path)
+                            if bin_path.is_file()
+                            else f"{bin_name} missing in .venv"
+                        ),
+                        hint="" if bin_path.is_file() else "Run `uv sync` in the monorepo root.",
+                    )
+                )
+
+        if dp.capabilities.ingestion is not None or dp.capabilities.export is not None:
+            checks.append(
+                DiagnosticCheck(
+                    category="product",
+                    name="dlt secrets",
+                    status="ok" if local_state["secrets_file_present"] else "warn",
+                    detail=(
+                        "present (contents not inspected)"
+                        if local_state["secrets_file_present"]
+                        else "not present (optional for local dev)"
+                    ),
+                    hint=(
+                        ""
+                        if local_state["secrets_file_present"]
+                        else "Copy .dlt/secrets.toml.example to .dlt/secrets.toml "
+                        "for prod credentials."
+                    ),
+                )
+            )
+
+    return DebugReport(
+        environment=environment,
+        env_vars=env_vars,
+        git=git_info,
+        checks=checks,
+        workspace=workspace_summary,
+        product=product_info,
+    )

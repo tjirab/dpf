@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from rich.console import Console, Group
     from rich.table import Table
 
+    from dpf.diagnostics import DebugReport
     from dpf.models import LoadedProduct, PlatformConfig
     from dpf.plugins import DiscoveredPlugin
     from dpf.runner import DoctorCheck
@@ -215,6 +216,188 @@ def render_doctor_table(console: Console, checks: list[DoctorCheck]) -> None:
         status = "[green]OK[/green]" if chk.ok else "[red]FAIL[/red]"
         table.add_row(chk.name, status, chk.detail, chk.hint)
     console.print(table)
+
+
+def render_workspace_info(console: Console, info: dict[str, Any]) -> None:
+    """Render `dpf info` environment and platform configuration tables."""
+    env = info["environment"]
+    env_table = _make_table("dpf info — environment", [("Property", True), ("Value", False)])
+    venv_status = "[green]present[/green]" if env["venv_exists"] else "[yellow]missing[/yellow]"
+    env_table.add_row("dpf version", env["dpf_version"])
+    env_table.add_row("Install mode", f"{env['install_mode']} ({env['install_source']})")
+    env_table.add_row("dpf binary", env["dpf_executable"])
+    env_table.add_row("Python", f"{env['python_version']} ({env['python_executable']})")
+    env_table.add_row("OS", env["os"])
+    env_table.add_row("Workspace root", env["workspace_root"])
+    env_table.add_row("Workspace .venv", f"{venv_status} ({env['venv_path']})")
+    console.print(env_table)
+
+    ws = info["workspace"]
+    if not ws["initialized"]:
+        console.print(
+            f"[dim]No platform.yaml found in {ws['root']} "
+            "(run `dpf init` to initialize a workspace).[/dim]"
+        )
+        return
+
+    ws_table = _make_table(f"dpf info — {ws['name']}", [("Setting", True), ("Value", False)])
+    ws_table.add_row("API version", ws["api_version"])
+    ws_table.add_row("Production engine", ws["defaults"]["prod_engine"])
+    ws_table.add_row("Local engine", ws["defaults"]["local_engine"])
+    ws_table.add_row("Python default", ws["defaults"]["python"])
+    ws_table.add_row("Package manager", ws["defaults"]["package_manager"])
+    ws_table.add_row("dpfVersion", ws["defaults"]["dpf_version"] or "none")
+    for cap in ("ingestion", "transformation", "export", "bi"):
+        cfg = ws["providers"][cap]
+        ws_table.add_row(
+            f"Provider ({cap})", f"{cfg['default']} (allowed: {', '.join(cfg['allowed'])})"
+        )
+    pol = ws["policies"]
+    enabled_policies = [
+        key
+        for key in (
+            "require_owner",
+            "require_domain_tag",
+            "enforce_managed_check_in_ci",
+            "require_mart_contracts",
+            "generate_codeowners",
+            "generate_dagster",
+            "generate_catalog",
+        )
+        if pol[key]
+    ]
+    if pol["allowed_export_destinations"] is not None:
+        enabled_policies.append(
+            f"allowed_export_destinations={','.join(pol['allowed_export_destinations'])}"
+        )
+    ws_table.add_row("Policies", ", ".join(enabled_policies) or "none")
+    counts = ws["product_counts"]
+    ws_table.add_row(
+        "Products",
+        f"{counts['total']} total ({counts['managed']} managed, {counts['ejected']} ejected)",
+    )
+    ws_table.add_row("Plugins", f"{len(info['plugins'])} registered")
+    console.print(ws_table)
+
+
+def render_product_info(console: Console, info: dict[str, Any]) -> None:
+    """Render `dpf info <domain>/<name>` product metadata and IR details."""
+    table = _make_table(f"dpf info — {info['product']}", [("Field", True), ("Value", False)])
+    mode_str = "[green]managed[/green]" if info["managed"] else "[yellow]ejected[/yellow]"
+    caps = info["capabilities"]
+    cap_parts: list[str] = []
+    if caps["ingestion"]:
+        cap_parts.append(
+            f"ingest:{caps['ingestion']['provider']} ({', '.join(caps['ingestion']['resources'])})"
+        )
+    if caps["transformation"]:
+        cap_parts.append(f"transform:{caps['transformation']['provider']}")
+    if caps["export"]:
+        cap_parts.append(
+            f"export:{caps['export']['provider']} ({len(caps['export']['targets'])} target(s))"
+        )
+    if caps["bi"]:
+        cap_parts.append(f"bi:{caps['bi']['provider']} (port {caps['bi']['port']})")
+
+    local_state = info["local_state"]
+    duckdb_str = (
+        f"[green]present[/green] ({local_state['duckdb_size_bytes']} bytes)"
+        if local_state["duckdb_exists"]
+        else "[dim]not built[/dim]"
+    )
+    raw_str = (
+        f"[green]captured[/green] ({', '.join(local_state['raw_schema_tables']) or '0 tables'})"
+        if local_state["raw_schema_captured"]
+        else "[dim]not captured[/dim]"
+    )
+    files = info["files"]
+    health_style = (
+        "green" if files["drift_count"] == 0 and files["policy_violation_count"] == 0 else "red"
+    )
+
+    table.add_row("Platform", f"{info['platform']} (prodEngine={info['prod_engine']})")
+    table.add_row("Path", info["path"])
+    table.add_row("Package", info["package_name"])
+    table.add_row("Mode", mode_str)
+    table.add_row("Owner", info["owner"])
+    table.add_row("Tags", ", ".join(info["tags"]) or "-")
+    table.add_row("Capabilities", " -> ".join(cap_parts))
+    table.add_row("Consumes", ", ".join(info["consumes"]) or "none")
+    table.add_row(
+        "Exposed marts",
+        ", ".join(f"{m['schema_name']}.{m['name']}" for m in info["exposed_marts"]) or "none",
+    )
+    table.add_row("Dependencies", ", ".join(info["dependencies"]) or "none")
+    table.add_row("DuckDB", duckdb_str)
+    table.add_row("Raw schema", raw_str)
+    table.add_row("Files", f"{files['managed']} managed, {files['scaffold']} scaffold")
+    table.add_row(
+        "Health",
+        f"[{health_style}]drift={files['drift_count']}, "
+        f"policy_violations={files['policy_violation_count']}[/{health_style}]",
+    )
+    console.print(table)
+
+
+def render_debug_report(console: Console, report: DebugReport) -> None:
+    """Render `dpf debug` environment panel and categorized diagnostics table."""
+    from rich.markup import escape
+    from rich.panel import Panel
+
+    env = report.environment
+    git = report.git
+    if git["available"]:
+        dirty_label = "clean" if not git["dirty"] else f"{git['dirty_files']} dirty"
+        git_str = f"{git['branch']}@{git['commit'] or 'unborn'} ({dirty_label})"
+    else:
+        git_str = "not a git repository"
+    env_var_str = ", ".join(f"{k}={v}" for k, v in report.env_vars.items()) or "none"
+
+    body = (
+        f"[bold]dpf:[/bold] {escape(env['dpf_version'])} ({escape(env['install_mode'])})\n"
+        f"[bold]Python:[/bold] {escape(env['python_version'])} "
+        f"({escape(env['python_executable'])})\n"
+        f"[bold]OS:[/bold] {escape(env['os'])}\n"
+        f"[bold]Workspace:[/bold] {escape(env['workspace_root'])}\n"
+        f"[bold]Git:[/bold] {escape(git_str)}\n"
+        f"[bold]DPF_* env:[/bold] {escape(env_var_str)}"
+    )
+    console.print(Panel(body, title="dpf debug — environment", border_style="cyan", expand=False))
+
+    table = _make_table(
+        "dpf debug — diagnostics",
+        [
+            ("Category", True),
+            ("Check", True),
+            ("Status", True),
+            ("Detail", False),
+            ("Hint", False),
+        ],
+    )
+    status_styles = {
+        "ok": "[green]OK[/green]",
+        "warn": "[yellow]WARN[/yellow]",
+        "fail": "[red]FAIL[/red]",
+    }
+    for chk in report.checks:
+        table.add_row(
+            chk.category,
+            chk.name,
+            status_styles[chk.status],
+            escape(chk.detail),
+            escape(chk.hint),
+        )
+    console.print(table)
+
+    fails = sum(1 for c in report.checks if c.status == "fail")
+    warns = sum(1 for c in report.checks if c.status == "warn")
+    oks = sum(1 for c in report.checks if c.status == "ok")
+    if fails == 0:
+        console.print(f"[green]Diagnostics passed[/green]: {oks} ok, {warns} warning(s).")
+    else:
+        console.print(
+            f"[red]Diagnostics found {fails} failure(s)[/red]: {oks} ok, {warns} warning(s)."
+        )
 
 
 def render_plugins_table(console: Console, items: list[DiscoveredPlugin]) -> None:

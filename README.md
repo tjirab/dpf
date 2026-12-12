@@ -38,6 +38,14 @@ dpf dev billing/invoices
 dpf check
 ```
 
+To test a local `dpf` checkout or feature branch against another repository, install it globally in editable mode with:
+
+```bash
+make install   # runs: uv tool install --force --editable .
+```
+
+Run `make uninstall` (or `dpf upgrade --force`) when you want to switch back to a released version.
+
 ---
 
 ## CLI Commands
@@ -48,6 +56,10 @@ dpf check
 | `dpf add <domain>/<name>` | Create `data-product.yaml` and synthesize product + workspace files. |
 | `dpf sync [--dry-run] [--prune]` | Two-pass synthesis across `platform.yaml` and all managed `data-product.yaml` files; `--prune` removes orphaned managed files. |
 | `dpf check [--strict]` | Validate schemas, platform policies, mart contracts, SHA-256 managed-file checksums, and warn on orphaned managed files. |
+| `dpf status` | Show a per-product summary table of capabilities, managed/ejected mode, drift, and policy status. |
+| `dpf info [<domain>/<name>]` | Display `dpf` runtime, platform config, or detailed single-product metadata and local state. |
+| `dpf doctor` | Verify local Python, `uv`, `git`, and workspace `.venv` packages. |
+| `dpf debug [<domain>/<name>]` | Run categorized environment, git, workspace, and product diagnostics (with secret redaction). |
 | `dpf dev <domain>/<name>` | Run local DuckDB `ingest` -> schema capture -> `sqlmesh`/`dbt` -> `export`. |
 | `dpf capture-schema <domain>/<name>` | Snapshot DuckDB raw tables into `schemas/raw.yaml` and re-sync `external_models.yaml`. |
 | `dpf affected [--json]` | Detect `<domain>/<name>` products impacted by git diff or `--changed-file`. |
