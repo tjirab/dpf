@@ -1,0 +1,25 @@
+.DEFAULT_GOAL := help
+.PHONY: help install uninstall sync lint test cov check
+
+help: ## Show available targets
+	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+install: ## Install dpf globally from this checkout in editable mode via uv tool
+	uv tool install --force --editable .
+
+uninstall: ## Uninstall the global uv tool dpf installation
+	uv tool uninstall dpf
+
+sync: ## Sync local dev environment dependencies
+	uv sync --frozen
+
+lint: ## Run ruff lint checks
+	uv run ruff check .
+
+test: ## Run pytest suite
+	uv run pytest -v
+
+cov: ## Run pytest with coverage report
+	uv run pytest --cov=dpf --cov-report=term-missing
+
+check: lint test ## Run lint and tests

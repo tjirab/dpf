@@ -38,6 +38,14 @@ dpf dev billing/invoices
 dpf check
 ```
 
+To test a local `dpf` checkout or feature branch against another repository, install it globally in editable mode with:
+
+```bash
+make install   # runs: uv tool install --force --editable .
+```
+
+Run `make uninstall` (or `dpf upgrade --force`) when you want to switch back to a released version.
+
 ---
 
 ## CLI Commands
