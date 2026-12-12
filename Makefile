@@ -6,6 +6,13 @@ help: ## Show available targets
 
 install: ## Install dpf globally from this checkout in editable mode via uv tool
 	uv tool install --force --editable .
+	@tool_bin="$$(uv tool dir --bin 2>/dev/null || echo "$$HOME/.local/bin")/dpf"; \
+	resolved="$$(command -v dpf 2>/dev/null || true)"; \
+	if [ -n "$$resolved" ] && [ "$$resolved" != "$$tool_bin" ]; then \
+		echo ""; \
+		echo "Warning: 'dpf' on PATH currently resolves to $$resolved (shadowing $$tool_bin)."; \
+		echo "Run 'deactivate' (or open a new shell / run '$$tool_bin') to use the installed CLI."; \
+	fi
 
 uninstall: ## Uninstall the global uv tool dpf installation
 	uv tool uninstall dpf
