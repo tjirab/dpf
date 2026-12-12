@@ -74,8 +74,9 @@ flowchart TB
 | `src/dpf/templates/` | Jinja2 templates rendered with `StrictUndefined` via `render_template`. |
 | `src/dpf/synthesizer.py` | Idempotent sync planner, SHA-256 managed header rendering, drift verification, orphan detection, and `--prune` deletion. |
 | `src/dpf/runner.py` | Local DuckDB dev pipeline (`dpf dev`), schema introspection (`capture_raw_schemas`), toolchain checks (`dpf doctor`), and `eject_product`. |
+| `src/dpf/diagnostics.py` | Workspace/product inspection (`dpf info`) and categorized environment/workspace/product diagnostics (`dpf debug`). |
 | `src/dpf/affected.py` | Git-diff impact analysis (`compute_affected_products`) for PR CI matrices. |
-| `src/dpf/cli.py` | Click CLI commands (`init`, `add`, `sync`, `check`, `status`, `doctor`, `dev`, `capture-schema`, `eject`, `affected`, `plugins`, `completion`). |
+| `src/dpf/cli.py` | Click CLI commands (`init`, `add`, `sync`, `check`, `status`, `doctor`, `info`, `debug`, `dev`, `capture-schema`, `eject`, `affected`, `plugins`, `upgrade`, `completion`). |
 | `src/dpf/ux.py` | Rich terminal tables/panels/diffs, interactive prompts, `table`/`json`/`txt` output formatting, and standardized exit codes. |
 
 ---
@@ -318,8 +319,8 @@ The synthesized `.github/workflows/dpf-check.yml` workflow ties governance and t
 
 ## 10. CLI Output Modes & Exit Codes
 
-Commands supporting `-o/--output [table|json|txt]` and `--json` (`sync`, `check`, `status`, `doctor`, `affected`, `plugins`) share standardized formatting and exit codes (`src/dpf/ux.py`):
+Commands supporting `-o/--output [table|json|txt]` and `--json` (`sync`, `check`, `status`, `doctor`, `info`, `debug`, `affected`, `plugins`, `upgrade`) share standardized formatting and exit codes (`src/dpf/ux.py`):
 
 - **`0` (`EXIT_OK`)**: Command succeeded with no policy, drift, or runtime errors.
-- **`1` (`EXIT_RUNTIME_ERROR`)**: Missing config/product, invalid YAML/path, `dpf dev` step failure, or failed `dpf doctor` check.
+- **`1` (`EXIT_RUNTIME_ERROR`)**: Missing config/product, invalid YAML/path, `dpf dev` step failure, or failed `dpf doctor` / `dpf debug` check.
 - **`2` (`EXIT_VALIDATION_ERROR`)**: Policy violation, managed-file drift, or orphaned managed files under `dpf check --strict`.

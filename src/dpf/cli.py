@@ -772,6 +772,108 @@ def doctor(root_dir: Path, output_format: OutputFormat) -> None:
 
 
 @main.command()
+@click.argument("product", required=False)
+@click.option("--path", "root_dir", type=click.Path(path_type=Path), default=Path("."))
+@with_output_options
+def info(product: str | None, root_dir: Path, output_format: OutputFormat) -> None:
+    """Display dpf CLI, workspace platform, or single data-product metadata."""
+    import yaml
+
+    from dpf.diagnostics import collect_product_info, collect_workspace_info
+
+    root = root_dir.resolve()
+    try:
+        data = (
+            collect_product_info(root, product)
+            if product is not None
+            else collect_workspace_info(root)
+        )
+    except (FileNotFoundError, ValueError, yaml.YAMLError) as exc:
+        if output_format == "json":
+            emit_json({"ok": False, "error": str(exc)})
+            raise SystemExit(EXIT_RUNTIME_ERROR) from exc
+        if output_format == "txt":
+            emit_txt([["ERROR", str(exc)]])
+            raise SystemExit(EXIT_RUNTIME_ERROR) from exc
+        raise click.ClickException(str(exc)) from exc
+
+    if output_format == "json":
+        emit_json(data)
+        return
+
+    if output_format == "txt":
+        if product is not None:
+            emit_txt(
+                [
+                    ["product", data["product"]],
+                    ["path", data["path"]],
+                    ["package", data["package_name"]],
+                    ["mode", "managed" if data["managed"] else "ejected"],
+                    ["owner", data["owner"]],
+                    ["duckdb_exists", str(data["local_state"]["duckdb_exists"]).lower()],
+                    ["drift_count", str(data["files"]["drift_count"])],
+                    ["policy_violation_count", str(data["files"]["policy_violation_count"])],
+                ]
+            )
+            return
+        ws = data["workspace"]
+        rows = [
+            ["dpf_version", data["environment"]["dpf_version"]],
+            ["python", data["environment"]["python_version"]],
+        ]
+        if ws["initialized"]:
+            rows.extend(
+                [
+                    ["workspace", ws["name"]],
+                    ["prod_engine", ws["defaults"]["prod_engine"]],
+                    ["products", str(ws["product_counts"]["total"])],
+                    ["plugins", str(len(data["plugins"]))],
+                ]
+            )
+        else:
+            rows.append(["workspace", "uninitialized"])
+        emit_txt(rows)
+        return
+
+    from dpf.ux import render_product_info, render_workspace_info
+
+    out = _get_console()
+    if product is not None:
+        render_product_info(out, data)
+    else:
+        render_workspace_info(out, data)
+
+
+@main.command()
+@click.argument("product", required=False)
+@click.option("--path", "root_dir", type=click.Path(path_type=Path), default=Path("."))
+@with_output_options
+def debug(product: str | None, root_dir: Path, output_format: OutputFormat) -> None:
+    """Run comprehensive environment, workspace, and product diagnostics."""
+    from dpf.diagnostics import collect_debug_report
+
+    report = collect_debug_report(root_dir.resolve(), product_id=product)
+    if output_format == "json":
+        emit_json(report.to_dict())
+        raise SystemExit(0 if report.ok else EXIT_RUNTIME_ERROR)
+
+    if output_format == "txt":
+        emit_txt(
+            [
+                [c.status.upper(), c.category, c.name, c.detail, c.hint]
+                for c in report.checks
+            ]
+        )
+        raise SystemExit(0 if report.ok else EXIT_RUNTIME_ERROR)
+
+    from dpf.ux import render_debug_report
+
+    render_debug_report(_get_console(), report)
+    if not report.ok:
+        raise SystemExit(EXIT_RUNTIME_ERROR)
+
+
+@main.command()
 @click.argument("product")
 @click.option("--path", "root_dir", type=click.Path(path_type=Path), default=Path("."))
 @click.option("--skip-ingest", is_flag=True, help="Skip ingestion step.")
