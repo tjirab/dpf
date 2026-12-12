@@ -5,9 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
-from dpf.models import DataProduct, MartContract, PlatformConfig
+if TYPE_CHECKING:
+    from dpf.models import DataProduct, MartContract, PlatformConfig
 
 
 class FileOwnership(StrEnum):

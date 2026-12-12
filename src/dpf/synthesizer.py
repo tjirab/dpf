@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import difflib
 import hashlib
 import os
 import re
@@ -63,6 +62,8 @@ class OrphanedFile:
 
 def compute_unified_diff(root: Path, relative_path: Path, expected_content: str) -> str:
     """Compute unified diff between existing file on disk and expected content."""
+    import difflib
+
     target = root / relative_path
     existing = target.read_text(encoding="utf-8") if target.is_file() else ""
     diff_lines = difflib.unified_diff(

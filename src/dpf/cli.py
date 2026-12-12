@@ -2,85 +2,61 @@
 
 from __future__ import annotations
 
+import functools
 import re
-import shutil
+import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import click
-import yaml
-from click.shell_completion import get_completion_class
-from rich.console import Console
-from rich.markup import escape
-from rich.prompt import Confirm
 
 from dpf import __version__
-from dpf.affected import compute_affected_products
-from dpf.engine import resolve_workspace
-from dpf.models import (
-    PlatformConfig,
-    PlatformDefaults,
-    PlatformMetadata,
-    PlatformPolicies,
-    PlatformProviders,
-    ProviderPolicy,
-    discover_products,
-    load_platform_config,
-)
-from dpf.plugins import list_registered_providers
-from dpf.policy import validate_workspace
-from dpf.runner import (
-    DevStepError,
-    capture_raw_schemas,
-    collect_doctor_checks,
-    eject_product,
-    find_product,
-    run_product_dev,
-    sync_workspace_dependencies,
-)
-from dpf.synthesizer import (
-    SyncActionKind,
-    apply_sync_plan,
-    check_managed_drift,
-    compute_sync_plan,
-    compute_unified_diff,
-    find_orphaned_managed_files,
-)
-from dpf.upgrade import UpgradeError, perform_upgrade
 from dpf.ux import (
     EXIT_RUNTIME_ERROR,
     EXIT_VALIDATION_ERROR,
     OutputFormat,
-    build_status_rows,
     emit_json,
     emit_txt,
-    normalize_transform_engine,
-    prompt_add_options,
-    prompt_init_options,
-    render_affected_table,
-    render_diff,
-    render_doctor_table,
-    render_error_panel,
-    render_init_next_steps,
-    render_plugins_table,
-    render_status_table,
-    render_sync_table,
-    render_warning_panel,
     should_prompt,
     with_output_options,
 )
 
-console = Console()
+if TYPE_CHECKING:
+    from rich.console import Console
+
+    from dpf.synthesizer import SyncActionKind
+
 _PRODUCT_ARG_RE = re.compile(r"^([a-z][a-z0-9_]*)/([a-z][a-z0-9_]*)$")
 
 
+def __getattr__(name: str) -> Any:
+    if name in ("UpgradeError", "perform_upgrade"):
+        from dpf import upgrade as dpf_upgrade
+
+        attr = getattr(dpf_upgrade, name)
+        globals()[name] = attr
+        return attr
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+@functools.lru_cache(maxsize=1)
+def _get_console() -> Console:
+    from rich.console import Console
+
+    return Console()
+
+
 def _install_workspace_deps(root: Path, *, verbose: bool = False) -> None:
+    from dpf.runner import DevStepError, sync_workspace_dependencies
+
     try:
         sync_workspace_dependencies(root, verbose=verbose)
     except DevStepError as exc:
+        from dpf.ux import render_error_panel
+
         tail = exc.output.splitlines()[-15:] if exc.output else ["(no output captured)"]
         render_error_panel(
-            console,
+            _get_console(),
             f"Dependency sync failed: {exc.step_name}",
             tail,
             f"Run `uv sync` directly in {root} to inspect the full error.",
@@ -99,6 +75,17 @@ def _run_sync(
     install_deps: bool = False,
     output_format: OutputFormat = "table",
 ) -> dict[SyncActionKind, int]:
+    from dpf.engine import resolve_workspace
+    from dpf.models import discover_products, load_platform_config
+    from dpf.policy import validate_workspace
+    from dpf.synthesizer import (
+        SyncActionKind,
+        apply_sync_plan,
+        compute_sync_plan,
+        compute_unified_diff,
+        find_orphaned_managed_files,
+    )
+
     platform = load_platform_config(root)
     products = discover_products(root)
     violations = validate_workspace(platform, products)
@@ -116,9 +103,11 @@ def _run_sync(
         elif output_format == "txt":
             emit_txt([["POLICY", v.scope, v.message] for v in violations])
         else:
+            from dpf.ux import render_error_panel
+
             lines = [f"[{v.scope}] {v.message}" for v in violations]
             render_error_panel(
-                console,
+                _get_console(),
                 "Policy validation failed",
                 lines,
                 "Fix data-product.yaml or platform.yaml and re-run `dpf check`.",
@@ -139,7 +128,7 @@ def _run_sync(
     deps_synced = False
     if install_deps and not dry_run:
         if output_format == "table":
-            console.print("[cyan]Syncing workspace dependencies[/cyan] via `uv sync`...")
+            _get_console().print("[cyan]Syncing workspace dependencies[/cyan] via `uv sync`...")
         _install_workspace_deps(root)
         deps_synced = True
 
@@ -184,9 +173,12 @@ def _run_sync(
         emit_txt(rows)
         return counts
 
-    render_sync_table(console, actions, dry_run=dry_run)
+    from dpf.ux import render_diff, render_sync_table, render_warning_panel
+
+    out = _get_console()
+    render_sync_table(out, actions, dry_run=dry_run)
     for diff_text in diffs:
-        render_diff(console, diff_text)
+        render_diff(out, diff_text)
 
     prefix = "[yellow](dry-run)[/yellow] " if dry_run else ""
     delete_suffix = (
@@ -194,20 +186,20 @@ def _run_sync(
         if prune or counts[SyncActionKind.DELETE]
         else ""
     )
-    console.print(
+    out.print(
         f"{prefix}Sync complete: {counts[SyncActionKind.CREATE]} created, "
         f"{counts[SyncActionKind.UPDATE]} updated, "
         f"{counts[SyncActionKind.UNCHANGED]} unchanged{delete_suffix}."
     )
     if orphans:
         render_warning_panel(
-            console,
+            out,
             f"Orphaned managed files ({len(orphans)})",
             [o.relative_path.as_posix() for o in orphans],
             "Run `dpf sync --prune` to remove stale managed files.",
         )
     if deps_synced:
-        console.print("  [green]✓[/green] Workspace dependencies synced.")
+        out.print("  [green]✓[/green] Workspace dependencies synced.")
     return counts
 
 
@@ -269,6 +261,18 @@ def init(
     interactive: bool | None,
 ) -> None:
     """Initialize a new dpf monorepo with platform.yaml, uv workspace, and base CI."""
+    import yaml
+
+    from dpf.models import (
+        PlatformConfig,
+        PlatformDefaults,
+        PlatformMetadata,
+        PlatformPolicies,
+        PlatformProviders,
+        ProviderPolicy,
+    )
+    from dpf.ux import normalize_transform_engine, prompt_init_options, render_init_next_steps
+
     root = target_dir.resolve()
     root.mkdir(parents=True, exist_ok=True)
     platform_path = root / "platform.yaml"
@@ -288,13 +292,14 @@ def init(
         if norm not in allowed_transforms:
             allowed_transforms.append(norm)
 
+    out = _get_console()
     if should_prompt(interactive):
         opts = prompt_init_options(
             name,
             prod_engine,
             transform_engine=default_transform,
             allowed_transforms=allowed_transforms,
-            console=console,
+            console=out,
         )
         name = opts["name"]
         prod_engine = opts["prod_engine"]
@@ -326,9 +331,9 @@ def init(
     )
     payload = config.model_dump(by_alias=True)
     platform_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
-    console.print(f"Created {platform_path.relative_to(root)}")
+    out.print(f"Created {platform_path.relative_to(root)}")
     _run_sync(root)
-    render_init_next_steps(console, name, prod_engine, default_transform, allowed_transforms)
+    render_init_next_steps(out, name, prod_engine, default_transform, allowed_transforms)
 
 
 @main.command()
@@ -371,6 +376,13 @@ def add(
     interactive: bool | None,
 ) -> None:
     """Add a new data product (<domain>/<name>) and synthesize its files."""
+    import shutil
+
+    import yaml
+
+    from dpf.models import load_platform_config
+    from dpf.ux import normalize_transform_engine, prompt_add_options
+
     source_type = "custom"
     source_name: str | None = None
     resources: list[str] | None = None
@@ -497,21 +509,24 @@ def add(
     }
     product_dir.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(yaml.safe_dump(manifest_data, sort_keys=False), encoding="utf-8")
-    console.print(f"Created {manifest_path.relative_to(root)}")
+    out = _get_console()
+    out.print(f"Created {manifest_path.relative_to(root)}")
 
     if do_sync:
         _run_sync(root)
         if install_deps is None and should_prompt(interactive) and shutil.which("uv"):
+            from rich.prompt import Confirm
+
             install_deps = Confirm.ask(
                 "Install/sync workspace dependencies now with `uv sync`?",
                 default=True,
             )
         if install_deps:
-            console.print("[cyan]Installing workspace dependencies[/cyan] via `uv sync`...")
+            out.print("[cyan]Installing workspace dependencies[/cyan] via `uv sync`...")
             _install_workspace_deps(root)
-            console.print("  [green]✓[/green] Workspace dependencies synced.")
+            out.print("  [green]✓[/green] Workspace dependencies synced.")
         elif not (root / ".venv" / "bin" / "python").is_file():
-            console.print(
+            out.print(
                 f"[dim]Next: run[/dim] [cyan]uv sync[/cyan] [dim](or[/dim] "
                 f"[cyan]dpf sync --install[/cyan][dim]) to install dependencies, then[/dim] "
                 f"[cyan]dpf dev {domain}/{name}[/cyan][dim].[/dim]"
@@ -564,6 +579,15 @@ def sync(
 @with_output_options
 def check(root_dir: Path, show_diff: bool, strict: bool, output_format: OutputFormat) -> None:
     """Validate manifests, platform policies, contracts, and managed-file drift."""
+    from dpf.engine import resolve_workspace
+    from dpf.models import discover_products, load_platform_config
+    from dpf.policy import validate_workspace
+    from dpf.synthesizer import (
+        check_managed_drift,
+        compute_unified_diff,
+        find_orphaned_managed_files,
+    )
+
     root = root_dir.resolve()
     try:
         platform = load_platform_config(root)
@@ -615,9 +639,14 @@ def check(root_dir: Path, show_diff: bool, strict: bool, output_format: OutputFo
         emit_txt(rows)
         raise SystemExit(EXIT_VALIDATION_ERROR)
 
+    from rich.markup import escape
+
+    from dpf.ux import render_diff, render_error_panel, render_warning_panel
+
+    out = _get_console()
     if violations:
         render_error_panel(
-            console,
+            out,
             f"Policy errors ({len(violations)})",
             [f"[{v.scope}] {v.message}" for v in violations],
             "Fix data-product.yaml or platform.yaml and re-run `dpf check`.",
@@ -625,7 +654,7 @@ def check(root_dir: Path, show_diff: bool, strict: bool, output_format: OutputFo
 
     if drift:
         render_error_panel(
-            console,
+            out,
             f"Managed drift detected ({len(drift)})",
             [f"[{d.relative_path}] {d.reason}" for d in drift],
             "Run `dpf sync` to restore managed files, `dpf sync --dry-run --diff` to inspect, "
@@ -634,12 +663,12 @@ def check(root_dir: Path, show_diff: bool, strict: bool, output_format: OutputFo
         if show_diff:
             for d in drift:
                 diff_text = compute_unified_diff(root, d.relative_path, d.expected_content)
-                render_diff(console, diff_text)
+                render_diff(out, diff_text)
 
     if orphans:
         panel_fn = render_error_panel if strict else render_warning_panel
         panel_fn(
-            console,
+            out,
             f"Orphaned managed files ({len(orphans)})",
             [escape(f"[{o.relative_path.as_posix()}] {o.reason}") for o in orphans],
             "Run `dpf sync --prune` to remove stale managed files.",
@@ -648,7 +677,7 @@ def check(root_dir: Path, show_diff: bool, strict: bool, output_format: OutputFo
     if not ok:
         raise SystemExit(EXIT_VALIDATION_ERROR)
 
-    console.print(
+    out.print(
         f"[green]Check passed[/green]: {len(products)} data product(s), "
         f"{managed_count} managed file(s) verified."
     )
@@ -659,6 +688,9 @@ def check(root_dir: Path, show_diff: bool, strict: bool, output_format: OutputFo
 @with_output_options
 def status(root_dir: Path, output_format: OutputFormat) -> None:
     """Show a summary of all data products, capabilities, drift, and policy status."""
+    from dpf.models import discover_products, load_platform_config
+    from dpf.ux import build_status_rows
+
     root = root_dir.resolve()
     try:
         platform = load_platform_config(root)
@@ -696,7 +728,9 @@ def status(root_dir: Path, output_format: OutputFormat) -> None:
             ]
         )
         return
-    render_status_table(console, platform.metadata.name, platform.defaults.prod_engine, rows)
+    from dpf.ux import render_status_table
+
+    render_status_table(_get_console(), platform.metadata.name, platform.defaults.prod_engine, rows)
 
 
 @main.command()
@@ -704,6 +738,8 @@ def status(root_dir: Path, output_format: OutputFormat) -> None:
 @with_output_options
 def doctor(root_dir: Path, output_format: OutputFormat) -> None:
     """Verify local Python, uv, git, and workspace toolchains."""
+    from dpf.runner import collect_doctor_checks
+
     root = root_dir.resolve()
     checks = collect_doctor_checks(root)
     all_ok = all(c.ok for c in checks)
@@ -728,7 +764,9 @@ def doctor(root_dir: Path, output_format: OutputFormat) -> None:
         )
         raise SystemExit(0 if all_ok else EXIT_RUNTIME_ERROR)
 
-    render_doctor_table(console, checks)
+    from dpf.ux import render_doctor_table
+
+    render_doctor_table(_get_console(), checks)
     if not all_ok:
         raise SystemExit(EXIT_RUNTIME_ERROR)
 
@@ -763,18 +801,21 @@ def dev(
     sync_deps: bool,
 ) -> None:
     """Run local DuckDB ingest -> schema capture -> transform -> export for <domain>/<name>."""
+    from dpf.runner import DevStepError, run_product_dev
+
     root = root_dir.resolve()
+    out = _get_console()
 
     def _on_deps_sync(missing: list[str]) -> None:
-        console.print(
+        out.print(
             f"[cyan]Syncing workspace dependencies[/cyan] ({', '.join(missing)}) via `uv sync`..."
         )
 
     def _on_start(idx: int, total: int, name: str) -> None:
-        console.print(f"[cyan][{idx}/{total}][/cyan] {name}...")
+        out.print(f"[cyan][{idx}/{total}][/cyan] {name}...")
 
     def _on_done(name: str, elapsed: float) -> None:
-        console.print(f"  [green]✓[/green] {name} ({elapsed:.2f}s)")
+        out.print(f"  [green]✓[/green] {name} ({elapsed:.2f}s)")
 
     try:
         result = run_product_dev(
@@ -791,9 +832,11 @@ def dev(
             on_step_done=_on_done,
         )
     except DevStepError as exc:
+        from dpf.ux import render_error_panel
+
         tail = exc.output.splitlines()[-15:] if exc.output else ["(no output captured)"]
         render_error_panel(
-            console,
+            out,
             f"Dev step failed: {exc.step_name}",
             tail,
             f"Re-run `dpf dev {product} --verbose` to inspect full output.",
@@ -803,7 +846,7 @@ def dev(
         raise click.ClickException(str(exc)) from exc
 
     total_s = sum(s.duration_s for s in result.steps)
-    console.print(f"[green]Dev run complete[/green]: {product} ({total_s:.2f}s)")
+    out.print(f"[green]Dev run complete[/green]: {product} ({total_s:.2f}s)")
 
 
 @main.command("capture-schema")
@@ -811,6 +854,8 @@ def dev(
 @click.option("--path", "root_dir", type=click.Path(path_type=Path), default=Path("."))
 def capture_schema_cmd(product: str, root_dir: Path) -> None:
     """Capture dlt raw DuckDB table schemas into schemas/raw.yaml and sync external models."""
+    from dpf.runner import capture_raw_schemas, find_product
+
     root = root_dir.resolve()
     try:
         item = find_product(root, product)
@@ -818,7 +863,7 @@ def capture_schema_cmd(product: str, root_dir: Path) -> None:
         out_path = capture_raw_schemas(root, item, db_path)
     except Exception as exc:
         raise click.ClickException(str(exc)) from exc
-    console.print(f"Captured raw schema to {out_path.relative_to(root)}")
+    _get_console().print(f"Captured raw schema to {out_path.relative_to(root)}")
     _run_sync(root)
 
 
@@ -827,12 +872,14 @@ def capture_schema_cmd(product: str, root_dir: Path) -> None:
 @click.option("--path", "root_dir", type=click.Path(path_type=Path), default=Path("."))
 def eject(product: str, root_dir: Path) -> None:
     """Disconnect <domain>/<name> from dpf sync/check and strip managed headers."""
+    from dpf.runner import eject_product
+
     root = root_dir.resolve()
     try:
         stripped = eject_product(root, product)
     except Exception as exc:
         raise click.ClickException(str(exc)) from exc
-    console.print(
+    _get_console().print(
         f"[yellow]Ejected[/yellow] {product}: stripped {len(stripped)} managed header(s); "
         "set managed: false in data-product.yaml."
     )
@@ -850,6 +897,8 @@ def affected(
     output_format: OutputFormat,
 ) -> None:
     """List '<domain>/<name>' data products impacted by git diff or --changed-file."""
+    from dpf.affected import compute_affected_products
+
     root = root_dir.resolve()
     products = compute_affected_products(
         root,
@@ -862,13 +911,17 @@ def affected(
     if output_format == "txt":
         emit_txt([[p] for p in products])
         return
-    render_affected_table(console, products)
+    from dpf.ux import render_affected_table
+
+    render_affected_table(_get_console(), products)
 
 
 @main.command()
 @with_output_options
 def plugins(output_format: OutputFormat) -> None:
     """List registered product and horizontal workspace provider plugins."""
+    from dpf.plugins import list_registered_providers
+
     items = list_registered_providers()
     if output_format == "json":
         emit_json([{"group": i.group, "name": i.name, "source": i.source} for i in items])
@@ -876,7 +929,9 @@ def plugins(output_format: OutputFormat) -> None:
     if output_format == "txt":
         emit_txt([[i.group, i.name, i.source] for i in items])
         return
-    render_plugins_table(console, items)
+    from dpf.ux import render_plugins_table
+
+    render_plugins_table(_get_console(), items)
 
 
 @main.command()
@@ -917,8 +972,12 @@ def upgrade(
     output_format: OutputFormat,
 ) -> None:
     """Install or upgrade the local `dpf` CLI from GitHub via `uv tool`."""
+    cli_mod = sys.modules[__name__]
+    perform_upgrade_fn = cli_mod.perform_upgrade
+    upgrade_error_cls = cli_mod.UpgradeError
+
     try:
-        result = perform_upgrade(
+        result = perform_upgrade_fn(
             version=target_version,
             edge=edge,
             check_only=check_only,
@@ -927,13 +986,17 @@ def upgrade(
         )
     except ValueError as exc:
         raise click.BadParameter(str(exc)) from exc
-    except UpgradeError as exc:
+    except upgrade_error_cls as exc:
         if output_format == "json":
             emit_json({"ok": False, "error": str(exc), "hint": exc.hint})
         elif output_format == "txt":
             emit_txt([["ERROR", str(exc), exc.hint]])
         else:
-            render_error_panel(console, "Upgrade failed", str(exc).splitlines(), exc.hint)
+            from dpf.ux import render_error_panel
+
+            render_error_panel(
+                _get_console(), "Upgrade failed", str(exc).splitlines(), exc.hint
+            )
         raise SystemExit(EXIT_RUNTIME_ERROR) from exc
 
     if result.upgraded:
@@ -975,35 +1038,37 @@ def upgrade(
         )
         return
 
+    out = _get_console()
     if dry_run:
-        console.print(
+        out.print(
             f"[yellow](dry-run)[/yellow] Target: {result.target.version_label} "
             f"({result.target.source}) -> [cyan]{' '.join(result.command)}[/cyan]"
         )
         return
     if result.already_up_to_date and not force:
-        console.print(
+        out.print(
             f"[green]dpf is already up to date[/green] (v{result.current_version})."
         )
         return
     if check_only:
-        console.print(
+        out.print(
             f"[cyan]Update available:[/cyan] v{result.current_version} -> "
             f"{result.target.version_label} ({result.target.ref}). "
             "Run `dpf upgrade` to install."
         )
         return
-    console.print(
+    out.print(
         f"[green]Upgraded dpf[/green]: v{result.current_version} -> "
         f"{result.target.version_label} ({result.target.ref})."
     )
-
 
 
 @main.command()
 @click.argument("shell", type=click.Choice(["bash", "zsh", "fish"]))
 def completion(shell: str) -> None:
     """Print shell completion script for bash, zsh, or fish."""
+    from click.shell_completion import get_completion_class
+
     comp_cls = get_completion_class(shell)
     assert comp_cls is not None
     comp = comp_cls(main, {}, "dpf", "_DPF_COMPLETE")

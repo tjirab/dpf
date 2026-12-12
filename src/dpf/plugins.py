@@ -2,20 +2,14 @@
 
 from __future__ import annotations
 
+import importlib
+from collections.abc import Iterable
 from dataclasses import dataclass
 from importlib import metadata
+from typing import TYPE_CHECKING, Any
 
-from dpf.ir import ProductCapabilityProvider, WorkspaceCapabilityProvider
-from dpf.providers.bi import StreamlitBiProvider
-from dpf.providers.dbt import DbtTransformationProvider
-from dpf.providers.dlt import DltExportProvider, DltIngestionProvider
-from dpf.providers.extensions import CatalogWorkspaceProvider, DagsterWorkspaceProvider
-from dpf.providers.sqlmesh import SqlmeshTransformationProvider
-from dpf.providers.workspace import (
-    CodeownersWorkspaceProvider,
-    CoreWorkspaceProvider,
-    GitHubActionsWorkspaceProvider,
-)
+if TYPE_CHECKING:
+    from dpf.ir import ProductCapabilityProvider, WorkspaceCapabilityProvider
 
 INGESTION_GROUP = "dpf.providers.ingestion"
 TRANSFORMATION_GROUP = "dpf.providers.transformation"
@@ -24,6 +18,24 @@ BI_GROUP = "dpf.providers.bi"
 WORKSPACE_GROUP = "dpf.workspace.providers"
 
 PRODUCT_GROUPS = (INGESTION_GROUP, TRANSFORMATION_GROUP, EXPORT_GROUP, BI_GROUP)
+
+_BUILTIN_PRODUCT_SPECS: dict[str, tuple[tuple[str, str, str], ...]] = {
+    INGESTION_GROUP: (("dlt", "dpf.providers.dlt", "DltIngestionProvider"),),
+    TRANSFORMATION_GROUP: (
+        ("sqlmesh", "dpf.providers.sqlmesh", "SqlmeshTransformationProvider"),
+        ("dbt", "dpf.providers.dbt", "DbtTransformationProvider"),
+    ),
+    EXPORT_GROUP: (("dlt", "dpf.providers.dlt", "DltExportProvider"),),
+    BI_GROUP: (("streamlit", "dpf.providers.bi", "StreamlitBiProvider"),),
+}
+
+_BUILTIN_WORKSPACE_SPECS: tuple[tuple[str, str, str], ...] = (
+    ("core_workspace", "dpf.providers.workspace", "CoreWorkspaceProvider"),
+    ("github_actions", "dpf.providers.workspace", "GitHubActionsWorkspaceProvider"),
+    ("codeowners", "dpf.providers.workspace", "CodeownersWorkspaceProvider"),
+    ("dagster", "dpf.providers.extensions", "DagsterWorkspaceProvider"),
+    ("catalog", "dpf.providers.extensions", "CatalogWorkspaceProvider"),
+)
 
 
 @dataclass(frozen=True)
@@ -35,26 +47,19 @@ class DiscoveredPlugin:
     source: str
 
 
+def _instantiate_provider(module_path: str, class_name: str) -> Any:
+    return getattr(importlib.import_module(module_path), class_name)()
+
+
 def _builtin_product_providers() -> dict[str, list[ProductCapabilityProvider]]:
     return {
-        INGESTION_GROUP: [DltIngestionProvider()],
-        TRANSFORMATION_GROUP: [
-            SqlmeshTransformationProvider(),
-            DbtTransformationProvider(),
-        ],
-        EXPORT_GROUP: [DltExportProvider()],
-        BI_GROUP: [StreamlitBiProvider()],
+        group: [_instantiate_provider(mod, cls) for _, mod, cls in specs]
+        for group, specs in _BUILTIN_PRODUCT_SPECS.items()
     }
 
 
 def _builtin_workspace_providers() -> list[WorkspaceCapabilityProvider]:
-    return [
-        CoreWorkspaceProvider(),
-        GitHubActionsWorkspaceProvider(),
-        CodeownersWorkspaceProvider(),
-        DagsterWorkspaceProvider(),
-        CatalogWorkspaceProvider(),
-    ]
+    return [_instantiate_provider(mod, cls) for _, mod, cls in _BUILTIN_WORKSPACE_SPECS]
 
 
 def _load_group_plugins(group: str) -> list[tuple[object, str]]:
@@ -91,22 +96,35 @@ def load_workspace_providers() -> list[WorkspaceCapabilityProvider]:
     return list(by_name.values())
 
 
+def _list_group_sources(group: str, builtin_names: Iterable[str]) -> dict[str, str]:
+    sources: dict[str, str] = {name: "builtin" for name in builtin_names}
+    for ep in metadata.entry_points(group=group):
+        dist_name = ep.dist.name if ep.dist else "external"
+        ep_name = getattr(ep, "name", None)
+        if dist_name == "dpf" and ep_name in sources:
+            sources[ep_name] = f"entry_point:{dist_name}"
+            continue
+        cls_or_factory = ep.load()
+        instance = cls_or_factory() if callable(cls_or_factory) else cls_or_factory
+        sources[getattr(instance, "name", "unknown")] = f"entry_point:{dist_name}"
+    return sources
+
+
 def list_registered_providers() -> list[DiscoveredPlugin]:
     """List all active product and horizontal workspace providers."""
     items: list[DiscoveredPlugin] = []
-    builtins = _builtin_product_providers()
     for group in PRODUCT_GROUPS:
-        sources: dict[str, str] = {p.name: "builtin" for p in builtins[group]}
-        for plugin, src in _load_group_plugins(group):
-            sources[getattr(plugin, "name", "unknown")] = src
+        sources = _list_group_sources(
+            group, (name for name, _, _ in _BUILTIN_PRODUCT_SPECS[group])
+        )
         items.extend(
             DiscoveredPlugin(group=group, name=name, source=src)
             for name, src in sources.items()
         )
 
-    ws_sources: dict[str, str] = {p.name: "builtin" for p in _builtin_workspace_providers()}
-    for plugin, src in _load_group_plugins(WORKSPACE_GROUP):
-        ws_sources[getattr(plugin, "name", "unknown")] = src
+    ws_sources = _list_group_sources(
+        WORKSPACE_GROUP, (name for name, _, _ in _BUILTIN_WORKSPACE_SPECS)
+    )
     items.extend(
         DiscoveredPlugin(group=WORKSPACE_GROUP, name=name, source=src)
         for name, src in ws_sources.items()
