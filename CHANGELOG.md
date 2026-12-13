@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/tjirab/dpf/compare/v0.2.0...v0.3.0) (2026-12-13)
+
+
+### Features
+
+* implement API capability, multi-source ingestion, rETL sinks, local ATTACH, and explorer ([#30](https://github.com/tjirab/dpf/issues/30)) ([8f8732f](https://github.com/tjirab/dpf/commit/8f8732f31efd6d67dffb6e2c46f00578bb2f443c))
+
 ## [0.2.0](https://github.com/tjirab/dpf/compare/v0.1.0...v0.2.0) (2026-12-13)
 
 
