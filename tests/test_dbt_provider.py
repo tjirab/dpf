@@ -248,7 +248,7 @@ def test_init_onboarding_and_cli_flags_for_dbt(
     add_prompts = iter(
         ["billing/invoices", "@acme/bill", "core", "custom", "s", "invoices", "", "dbt"]
     )
-    add_confirms = iter([True, True, True, False])
+    add_confirms = iter([True, True, True, False, False, False])
     monkeypatch.setattr("dpf.ux.Prompt.ask", lambda *a, **kw: next(add_prompts))
     monkeypatch.setattr("dpf.ux.Confirm.ask", lambda *a, **kw: next(add_confirms))
     res_add = runner.invoke(main, ["add", "--interactive", "--path", str(repo_both)])
@@ -346,8 +346,7 @@ def test_dbt_end_to_end_synthesis_ci_dagster_doctor_and_runner(
         ],
     )
     assert res_bad.exit_code == EXIT_VALIDATION_ERROR
-    # Clean up disallowed product manifest so workspace stays clean
-    (repo / "products" / "sales" / "orders" / "data-product.yaml").unlink()
+    assert not (repo / "products" / "sales" / "orders" / "data-product.yaml").exists()
 
     assert runner.invoke(main, ["check", "--path", str(repo)]).exit_code == 0
 

@@ -53,7 +53,14 @@ Run `make uninstall` (or `dpf upgrade --force`) when you want to switch back to 
 | Command | Description |
 | :--- | :--- |
 | `dpf init [NAME]` | Bootstrap `platform.yaml`, `uv` workspace, `.gitignore`, and `.github/workflows/dpf-check.yml`. |
-| `dpf add <domain>/<name>` | Create `data-product.yaml` and synthesize product + workspace files. |
+| `dpf add <domain>/<name>` | Create `data-product.yaml` (`--ingest`, `--transform`, `--export`, `--bi`, `--api`, `--consume`) and synthesize files. |
+| `dpf update [<domain>/<name>]` | Interactively or via flags update metadata, capabilities, settings, and `consumes` (comment-preserving). |
+| `dpf capability add\|remove <product> [cap]` | Add or remove a capability (`ingestion`, `transformation`, `export`, `bi`, `api`) and sync/prune files. |
+| `dpf mart add\|remove <product> <mart>` | Add or remove contracted transformation marts. |
+| `dpf consume add\|remove <product> [ref]` | Add or remove upstream `<domain>/<name>.<mart>` dependencies. |
+| `dpf source add\|remove\|add-resource\|remove-resource` | Manage ingestion sources and resource tables. |
+| `dpf export-target add\|remove <product> <target>` | Manage export destinations/sinks on a product. |
+| `dpf remove [<domain>/<name>]` | Remove a product manifest and prune managed files (or `--delete-files` to wipe user code too). |
 | `dpf sync [--dry-run] [--prune]` | Two-pass synthesis across `platform.yaml` and all managed `data-product.yaml` files; `--prune` removes orphaned managed files. |
 | `dpf check [--strict]` | Validate schemas, platform policies, mart contracts, SHA-256 managed-file checksums, and warn on orphaned managed files. |
 | `dpf status` | Show a per-product summary table of capabilities, managed/ejected mode, drift, and policy status. |

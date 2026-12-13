@@ -259,16 +259,11 @@ Useful iteration flags:
 
 Suppose `billing/invoices` already ingests `invoices` and you want to add `credit_notes`:
 
-1. **Declare the resource** in `products/billing/invoices/data-product.yaml`:
-   ```yaml
-   capabilities:
-     ingestion:
-       provider: dlt
-       source:
-         type: custom
-         name: stripe_custom
-         resources: [invoices, credit_notes]
+1. **Declare the resource** via CLI (which preserves comments in `data-product.yaml` and runs `dpf sync` automatically):
+   ```bash
+   dpf source add-resource billing/invoices credit_notes
    ```
+   *(Or edit `products/billing/invoices/data-product.yaml` directly and run `dpf sync`; you can also manage capabilities, marts, `consumes`, and export targets via `dpf update`, `dpf capability`, `dpf mart`, `dpf consume`, `dpf export-target`, and `dpf remove`.)*
 2. **Update extraction** (if `source.type == "custom"`):
    - Because custom resources live in per-resource `[SCAFFOLD]` files (`ingest/resources/credit_notes.py`) and `[MANAGED]` `ingest/registry.py` auto-wires all declared resources, existing `ingest/resources/invoices.py` edits are preserved untouched.
    - *(If `source.type == "verified"`, `[MANAGED]` `ingest/pipeline.py` updates automatically via `dpf sync` to include `.with_resources("invoices", "credit_notes")`.)*

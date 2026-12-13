@@ -81,7 +81,9 @@ def test_interactive_init_and_add_prompts(tmp_path: Path, monkeypatch: pytest.Mo
             "0 * * * *",
         ]
     )
-    add_confirms = iter([True, True, True, False])  # ingest, transform, export, install_deps
+    add_confirms = iter(
+        [True, True, True, False, False, False]
+    )  # ingest, transform, export, bi, api, install_deps
     monkeypatch.setattr("dpf.ux.Prompt.ask", lambda *a, **kw: next(add_prompts))
     monkeypatch.setattr("dpf.ux.Confirm.ask", lambda *a, **kw: next(add_confirms))
 
