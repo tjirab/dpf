@@ -11,7 +11,14 @@ from pathlib import Path
 
 from dpf.ir import FileOwnership, FileSpec
 
-_HEADER_RE = re.compile(r"^(?:#|--)\s+DO NOT EDIT - Managed by dpf \(sha256:([0-9a-f]{64})\)\n")
+_HEADER_RE = re.compile(
+    r"^(?:(?:#|--)\s+DO NOT EDIT - Managed by dpf \(sha256:([0-9a-f]{64})\)"
+    r"|<!-- DO NOT EDIT - Managed by dpf \(sha256:([0-9a-f]{64})\) -->)\n"
+)
+
+
+def _header_digest(match: re.Match[str]) -> str:
+    return match.group(1) or match.group(2)
 _IGNORED_SCAN_DIRS = frozenset(
     {
         ".git",
@@ -93,6 +100,8 @@ def render_file_content(spec: FileSpec) -> str:
     if spec.ownership == FileOwnership.SCAFFOLD:
         return body
     digest = _compute_sha256(body)
+    if spec.relative_path.suffix == ".html":
+        return f"<!-- DO NOT EDIT - Managed by dpf (sha256:{digest}) -->\n{body}"
     prefix = _comment_prefix(spec.relative_path)
     return f"{prefix} DO NOT EDIT - Managed by dpf (sha256:{digest})\n{body}"
 
@@ -142,7 +151,7 @@ def find_orphaned_managed_files(root: Path, specs: list[FileSpec]) -> list[Orpha
             try:
                 full_text = file_path.read_text(encoding="utf-8")
                 body = full_text[match.end() :]
-                checksum_ok = _compute_sha256(body) == match.group(1)
+                checksum_ok = _compute_sha256(body) == _header_digest(match)
             except (OSError, UnicodeDecodeError):
                 checksum_ok = False
             reason = (
@@ -259,7 +268,7 @@ def check_managed_drift(root: Path, specs: list[FileSpec]) -> list[DriftIssue]:
             )
             continue
 
-        recorded_hash = match.group(1)
+        recorded_hash = _header_digest(match)
         actual_body = actual[match.end() :]
         if _compute_sha256(actual_body) != recorded_hash:
             issues.append(

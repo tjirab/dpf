@@ -2,7 +2,15 @@ gateways:
   local:
     connection:
       type: duckdb
+{% if attached_upstreams %}
+      catalogs:
+        local: {{ "{{" }} env_var('DPF_LOCAL_DUCKDB_PATH', '../local_data/warehouse.duckdb') {{ "}}" }}
+{% for up in attached_upstreams %}
+        {{ up.alias }}: {{ "{{" }} env_var('{{ up.env_var }}', '{{ up.rel_path }}') {{ "}}" }}
+{% endfor %}
+{% else %}
       database: {{ "{{" }} env_var('DPF_LOCAL_DUCKDB_PATH', '../local_data/warehouse.duckdb') {{ "}}" }}
+{% endif %}
 
 {{ "{%" }} if env_var('DPF_ENV', 'local') == 'prod' {{ "%}" }}
   prod:

@@ -92,6 +92,25 @@ def validate_workspace(
                     )
                 )
 
+        if caps.api:
+            if caps.api.provider not in platform.providers.api.allowed:
+                violations.append(
+                    PolicyViolation(
+                        scope,
+                        f"API provider '{caps.api.provider}' not in allowed list "
+                        f"{platform.providers.api.allowed}",
+                    )
+                )
+            has_local_marts = caps.transformation is not None and bool(caps.transformation.marts)
+            if not dp.consumes and not has_local_marts:
+                violations.append(
+                    PolicyViolation(
+                        scope,
+                        "API capability requires at least one consumed mart in consumes or "
+                        "local transformation.marts",
+                    )
+                )
+
         if caps.transformation and platform.policies.require_mart_contracts:
             if not caps.transformation.marts:
                 violations.append(

@@ -210,6 +210,10 @@ def collect_workspace_info(root: Path) -> dict[str, Any]:
                 "default": platform.providers.bi.default,
                 "allowed": list(platform.providers.bi.allowed),
             },
+            "api": {
+                "default": platform.providers.api.default,
+                "allowed": list(platform.providers.api.allowed),
+            },
         },
         "policies": {
             "require_owner": platform.policies.require_owner,
@@ -249,15 +253,28 @@ def _build_product_info(
         "transformation": None,
         "export": None,
         "bi": None,
+        "api": None,
     }
     if caps.ingestion is not None:
+        all_sources = caps.ingestion.all_sources
+        first_src = all_sources[0]
         cap_summary["ingestion"] = {
             "provider": caps.ingestion.provider,
-            "source_type": caps.ingestion.source.type,
-            "source_name": caps.ingestion.source.name,
-            "resources": list(caps.ingestion.source.resources),
-            "write_disposition": caps.ingestion.source.write_disposition,
-            "primary_key": caps.ingestion.source.primary_key,
+            "source_type": first_src.type,
+            "source_name": first_src.name,
+            "resources": caps.ingestion.all_resources,
+            "write_disposition": first_src.write_disposition,
+            "primary_key": first_src.primary_key,
+            "sources": [
+                {
+                    "type": s.type,
+                    "name": s.name,
+                    "resources": list(s.resources),
+                    "write_disposition": s.write_disposition,
+                    "primary_key": s.primary_key,
+                }
+                for s in all_sources
+            ],
             "schedule": caps.ingestion.schedule,
         }
     if caps.transformation is not None:
@@ -291,6 +308,12 @@ def _build_product_info(
             "provider": caps.bi.provider,
             "title": caps.bi.title,
             "port": caps.bi.port,
+        }
+    if caps.api is not None:
+        cap_summary["api"] = {
+            "provider": caps.api.provider,
+            "title": caps.api.title,
+            "port": caps.api.port,
         }
 
     product_dir = root / target.path

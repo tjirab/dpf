@@ -50,4 +50,39 @@ def load_mart(mart_id: str) -> tuple[list[str], list[tuple[Any, ...]]]:
                 cols = [desc[0] for desc in cur.description]
                 return cols, cur.fetchall()
 
+    if PROD_ENGINE == "motherduck":
+        md_db = os.environ.get("DPF_MOTHERDUCK_DATABASE", "md:analytics")
+        with duckdb.connect(md_db, read_only=True) as conn:
+            rel = conn.execute(query)
+            cols = [desc[0] for desc in rel.description]
+            return cols, rel.fetchall()
+
+    if PROD_ENGINE == "snowflake":
+        import snowflake.connector
+
+        with snowflake.connector.connect(
+            account=os.environ.get("DPF_SNOWFLAKE_ACCOUNT", ""),
+            user=os.environ.get("DPF_SNOWFLAKE_USER", ""),
+            password=os.environ.get("DPF_SNOWFLAKE_PASSWORD", ""),
+            warehouse=os.environ.get("DPF_SNOWFLAKE_WAREHOUSE", ""),
+            database=os.environ.get("DPF_SNOWFLAKE_DATABASE", ""),
+            role=os.environ.get("DPF_SNOWFLAKE_ROLE", ""),
+        ) as conn:
+            with conn.cursor() as cur:
+                cur.execute(query)
+                cols = [desc[0] for desc in cur.description]
+                return cols, cur.fetchall()
+
+    if PROD_ENGINE == "bigquery":
+        from google.cloud import bigquery
+
+        client = bigquery.Client(
+            project=os.environ.get("DPF_BQ_PROJECT") or None,
+            location=os.environ.get("DPF_BQ_LOCATION") or None,
+        )
+        job = client.query(query)
+        rows_iter = job.result()
+        cols = [field.name for field in rows_iter.schema]
+        return cols, [tuple(row.values()) for row in rows_iter]
+
     raise NotImplementedError(f"Prod BI read not configured for prodEngine='{PROD_ENGINE}'")

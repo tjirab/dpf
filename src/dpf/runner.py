@@ -130,6 +130,8 @@ def required_packages_for_product(product: LoadedProduct) -> tuple[str, ...]:
         _append_unique(packages, _TRANSFORM_PACKAGES.get(caps.transformation.provider, ()))
     if caps.bi and caps.bi.provider == "streamlit":
         _append_unique(packages, ("streamlit",))
+    if caps.api and caps.api.provider == "fastapi":
+        _append_unique(packages, ("fastapi", "uvicorn"))
     _append_unique(packages, ("duckdb",))
     return tuple(packages)
 
@@ -319,6 +321,37 @@ def _run_subprocess(
         raise DevStepError(step_name, cmd, exc.returncode, combined) from exc
 
 
+def resolve_upstream_products(
+    products: list[LoadedProduct],
+    product_id: str,
+) -> list[str]:
+    """Return transitive upstream product IDs for `product_id` in topological order."""
+    from dpf.models import parse_consume_ref
+
+    by_id = {p.manifest.qualified_id: p for p in products}
+    visited: set[str] = set()
+    visiting: set[str] = set()
+    ordered: list[str] = []
+
+    def _visit(qid: str) -> None:
+        if qid in visited or qid in visiting:
+            return
+        item = by_id.get(qid)
+        if item is None:
+            return
+        visiting.add(qid)
+        for ref in item.manifest.consumes:
+            upstream_id, _ = parse_consume_ref(ref)
+            _visit(upstream_id)
+        visiting.remove(qid)
+        visited.add(qid)
+        if qid != product_id:
+            ordered.append(qid)
+
+    _visit(product_id)
+    return ordered
+
+
 def run_product_dev(
     root: Path,
     product_id: str,
@@ -327,6 +360,7 @@ def run_product_dev(
     skip_export: bool = False,
     capture_schema: bool = True,
     test_only: bool = False,
+    with_upstream: bool = False,
     verbose: bool = False,
     sync_deps: bool = True,
     python_bin: str | None = None,
@@ -335,6 +369,39 @@ def run_product_dev(
     on_step_done: Callable[[str, float], None] | None = None,
 ) -> DevRunResult:
     """Execute the local DuckDB development loop for a single data product."""
+    upstream_steps: list[StepResult] = []
+    if with_upstream and not test_only:
+        from dpf.models import discover_products
+
+        for up_id in resolve_upstream_products(discover_products(root), product_id):
+            up_start = (
+                (lambda idx, total, name, uid=up_id: on_step_start(idx, total, f"[{uid}] {name}"))
+                if on_step_start
+                else None
+            )
+            up_done = (
+                (lambda name, elapsed, uid=up_id: on_step_done(f"[{uid}] {name}", elapsed))
+                if on_step_done
+                else None
+            )
+            up_res = run_product_dev(
+                root,
+                up_id,
+                skip_export=True,
+                capture_schema=capture_schema,
+                verbose=verbose,
+                sync_deps=sync_deps,
+                python_bin=python_bin,
+                with_upstream=False,
+                on_deps_sync=on_deps_sync,
+                on_step_start=up_start,
+                on_step_done=up_done,
+            )
+            upstream_steps.extend(
+                StepResult(name=f"[{up_id}] {step.name}", duration_s=step.duration_s)
+                for step in up_res.steps
+            )
+
     product = find_product(root, product_id)
     product_dir = root / product.path
     db_path = product_dir / "local_data" / "warehouse.duckdb"
@@ -458,7 +525,7 @@ def run_product_dev(
                 on_done=on_step_done,
             )
         )
-    return DevRunResult(product=product_id, steps=results)
+    return DevRunResult(product=product_id, steps=[*upstream_steps, *results])
 
 
 def _doctor_packages_for_workspace(root: Path) -> tuple[str, ...]:

@@ -60,8 +60,10 @@ Run `make uninstall` (or `dpf upgrade --force`) when you want to switch back to 
 | `dpf info [<domain>/<name>]` | Display `dpf` runtime, platform config, or detailed single-product metadata and local state. |
 | `dpf doctor` | Verify local Python, `uv`, `git`, and workspace `.venv` packages. |
 | `dpf debug [<domain>/<name>]` | Run categorized environment, git, workspace, and product diagnostics (with secret redaction). |
-| `dpf dev <domain>/<name>` | Run local DuckDB `ingest` -> schema capture -> `sqlmesh`/`dbt` -> `export`. |
+| `dpf dev <domain>/<name> [--with-upstream]` | Run local DuckDB `ingest` -> schema capture -> `sqlmesh`/`dbt` -> `export` (optionally building upstream `consumes` first). |
 | `dpf capture-schema <domain>/<name>` | Snapshot DuckDB raw tables into `schemas/raw.yaml` and re-sync `external_models.yaml`. |
+| `dpf lineage [<domain>/<name>]` | Inspect workspace lineage or a single product's upstream/downstream blast radius in the terminal. |
+| `dpf explore [--open] [--serve]` | Generate (and optionally open or serve) the self-contained interactive HTML catalog & lineage explorer. |
 | `dpf affected [--json]` | Detect `<domain>/<name>` products impacted by git diff or `--changed-file`. |
 | `dpf eject <domain>/<name>` | Strip managed headers and set `managed: false` so the product becomes standalone. |
 | `dpf plugins` | List registered product and horizontal workspace provider plugins. |
@@ -73,7 +75,7 @@ Run `make uninstall` (or `dpf upgrade --force`) when you want to switch back to 
 
 `dpf` uses a **two-pass compilation pipeline** (`ProductIR` -> `WorkspaceIR`) extensible via Python `entry_points`:
 
-- **Product providers** (Pass 1): `dpf.providers.ingestion`, `dpf.providers.transformation`, `dpf.providers.export`, `dpf.providers.bi`
+- **Product providers** (Pass 1): `dpf.providers.ingestion`, `dpf.providers.transformation`, `dpf.providers.export`, `dpf.providers.bi`, `dpf.providers.api`
 - **Horizontal workspace providers** (Pass 2): `dpf.workspace.providers`
 
 ```toml

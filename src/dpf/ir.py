@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import posixpath
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -58,6 +59,80 @@ def mart_contract_columns(contract: MartContract) -> dict[str, str]:
     if not cols:
         cols = {"id": "TEXT", "sample_value": "BIGINT"}
     return cols
+
+
+def collect_serving_marts(product_ir: ProductIR) -> list[ExposedMart]:
+    """Return deduplicated consumed + locally exposed marts for serving capabilities."""
+    marts: list[ExposedMart] = []
+    seen: set[tuple[str, str]] = set()
+    for mart in [*product_ir.consumed_marts, *product_ir.exposed_marts]:
+        key = (mart.schema_name, mart.name)
+        if key not in seen:
+            seen.add(key)
+            marts.append(mart)
+    return marts
+
+
+def collect_staging_tables(product_ir: ProductIR) -> list[tuple[str, str]]:
+    """Return deduplicated `(raw_schema, table_name)` pairs across exposed datasets."""
+    tables: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for ds in product_ir.exposed_datasets:
+        for table in ds.table_names:
+            if table not in seen:
+                seen.add(table)
+                tables.append((ds.schema_name, table))
+    return tables
+
+
+def collect_local_duckdb_attachments(product_ir: ProductIR) -> list[dict[str, str]]:
+    """Build deterministic local DuckDB ATTACH metadata for consumed upstream marts."""
+    attachments: list[dict[str, str]] = []
+    seen_schemas: set[str] = set()
+    transform_dir = posixpath.join(product_ir.product_path.as_posix(), "transform")
+    for mart in product_ir.consumed_marts:
+        if not mart.product_path or mart.schema_name in seen_schemas:
+            continue
+        seen_schemas.add(mart.schema_name)
+        upstream_db = posixpath.join(mart.product_path, "local_data", "warehouse.duckdb")
+        rel_path = posixpath.relpath(upstream_db, transform_dir)
+        attachments.append(
+            {
+                "alias": f"up_{mart.schema_name}",
+                "schema": mart.schema_name,
+                "env_var": f"DPF_UPSTREAM_{mart.schema_name.upper()}_DUCKDB",
+                "rel_path": rel_path,
+            }
+        )
+    return attachments
+
+
+def build_mart_registry_entries(
+    marts: list[ExposedMart],
+    base: Path,
+) -> list[tuple[str, str]]:
+    """Build `(mart_id, repr(metadata))` pairs for BI/API generated mart registries."""
+    return [
+        (
+            f"{mart.schema_name}.{mart.name}",
+            repr(
+                {
+                    "id": f"{mart.schema_name}.{mart.name}",
+                    "schema": mart.schema_name,
+                    "name": mart.name,
+                    "columns": list(mart.columns.keys()),
+                    "unique_key": mart.unique_key,
+                    "not_null": mart.not_null,
+                    "local_duckdb": (
+                        f"{mart.product_path}/local_data/warehouse.duckdb"
+                        if mart.product_path
+                        else f"{base.as_posix()}/local_data/warehouse.duckdb"
+                    ),
+                }
+            ),
+        )
+        for mart in marts
+    ]
 
 
 @dataclass

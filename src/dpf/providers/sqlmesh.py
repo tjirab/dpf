@@ -2,7 +2,15 @@
 
 from __future__ import annotations
 
-from dpf.ir import ExposedMart, FileOwnership, FileSpec, ProductIR, mart_contract_columns
+from dpf.ir import (
+    ExposedMart,
+    FileOwnership,
+    FileSpec,
+    ProductIR,
+    collect_local_duckdb_attachments,
+    collect_staging_tables,
+    mart_contract_columns,
+)
 from dpf.models import MartContract, PlatformConfig
 from dpf.templates import render_template
 
@@ -40,6 +48,7 @@ class SqlmeshTransformationProvider:
             if dep not in product_ir.dependencies:
                 product_ir.dependencies.append(dep)
 
+        attached_upstreams = collect_local_duckdb_attachments(product_ir)
         files: list[FileSpec] = [
             FileSpec(
                 relative_path=base / "transform" / "config.yaml",
@@ -47,6 +56,7 @@ class SqlmeshTransformationProvider:
                     "sqlmesh/config.yaml.j2",
                     prod_engine=prod_engine,
                     dialect=transform.dialect,
+                    attached_upstreams=attached_upstreams,
                 ),
                 ownership=FileOwnership.MANAGED,
             ),
@@ -65,22 +75,25 @@ class SqlmeshTransformationProvider:
         select_columns = ["id", "sample_value"]
         test_row: dict[str, str | int] = {"id": "row_1", "sample_value": 100}
 
-        if product_ir.exposed_datasets:
-            raw_ds = product_ir.exposed_datasets[0]
-            stg_path = base / "transform" / "models" / "staging" / f"stg_{dp.metadata.name}.sql"
-            files.append(
-                FileSpec(
-                    relative_path=stg_path,
-                    content=render_template(
-                        "sqlmesh/staging_model.sql.j2",
-                        schema_name=schema_name,
-                        product_name=dp.metadata.name,
-                        raw_schema=raw_ds.schema_name,
-                        primary_table=raw_ds.table_names[0],
-                    ),
-                    ownership=FileOwnership.SCAFFOLD,
+        staging_tables = collect_staging_tables(product_ir)
+        if staging_tables:
+            first_table = staging_tables[0][1]
+            source_relation = f"{schema_name}.stg_{first_table}"
+            for raw_schema, table_name in staging_tables:
+                stg_path = base / "transform" / "models" / "staging" / f"stg_{table_name}.sql"
+                files.append(
+                    FileSpec(
+                        relative_path=stg_path,
+                        content=render_template(
+                            "sqlmesh/staging_model.sql.j2",
+                            schema_name=schema_name,
+                            model_name=f"stg_{table_name}",
+                            raw_schema=raw_schema,
+                            primary_table=table_name,
+                        ),
+                        ownership=FileOwnership.SCAFFOLD,
+                    )
                 )
-            )
         elif product_ir.consumed_marts:
             upstream_mart = product_ir.consumed_marts[0]
             source_relation = f"{upstream_mart.schema_name}.{upstream_mart.name}"

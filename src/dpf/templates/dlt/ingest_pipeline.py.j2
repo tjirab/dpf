@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-{% if source_type == "verified" %}
+{% if verified_sources %}
 import importlib
 {% endif %}
 import os
@@ -12,18 +12,27 @@ import dlt
 PRODUCT_ROOT = Path(__file__).resolve().parent.parent
 if str(PRODUCT_ROOT) not in sys.path:
     sys.path.insert(0, str(PRODUCT_ROOT))
-{% if source_type == "custom" %}
+{% if has_custom %}
 
-from ingest.source import build_resources  # noqa: E402
-{% else %}
-
-
-def build_resources():
-    """Load dlt verified source '{{ source_name }}' for configured resources."""
-    module = importlib.import_module("{{ source_name }}")
-    factory = getattr(module, "{{ source_name }}_source", None) or getattr(module, "source")
-    return factory().with_resources(*{{ resources | tojson }})
+from ingest.source import build_resources as build_custom_resources  # noqa: E402
 {% endif %}
+
+
+def build_resources() -> list:
+    """Collect configured custom and verified dlt resources/sources."""
+    items: list = []
+{% if has_custom %}
+    items.extend(build_custom_resources())
+{% endif %}
+{% for vsrc in verified_sources %}
+    _mod_{{ loop.index }} = importlib.import_module("{{ vsrc.name }}")
+    _fac_{{ loop.index }} = getattr(_mod_{{ loop.index }}, "{{ vsrc.name }}_source", None) or getattr(
+        _mod_{{ loop.index }}, "source"
+    )
+    items.append(_fac_{{ loop.index }}().with_resources(*{{ vsrc.resources | tojson }}))
+{% endfor %}
+    return items
+
 
 DEFAULT_DB_PATH = PRODUCT_ROOT / "local_data" / "warehouse.duckdb"
 DATASET_NAME = "{{ dataset_name }}"

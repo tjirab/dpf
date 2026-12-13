@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 ProdEngine = Literal["snowflake", "bigquery", "postgres", "motherduck"]
 _DPF_SPEC_RE = re.compile(r"^dpf(?:\s|$|[<>=!~@\[])", re.IGNORECASE)
@@ -86,6 +86,9 @@ class PlatformProviders(_StrictModel):
     bi: ProviderPolicy = Field(
         default_factory=lambda: ProviderPolicy(allowed=["streamlit"], default="streamlit")
     )
+    api: ProviderPolicy = Field(
+        default_factory=lambda: ProviderPolicy(allowed=["fastapi"], default="fastapi")
+    )
 
 
 class PlatformPolicies(_StrictModel):
@@ -131,8 +134,35 @@ class IngestionSource(_StrictModel):
 
 class IngestionCapability(_StrictModel):
     provider: str = "dlt"
-    source: IngestionSource
+    source: IngestionSource | None = None
+    sources: list[IngestionSource] = Field(default_factory=list)
     schedule: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_sources(self) -> IngestionCapability:
+        if self.source is not None and self.sources:
+            raise ValueError("Ingestion capability cannot specify both 'source' and 'sources'")
+        if self.source is None and not self.sources:
+            raise ValueError(
+                "Ingestion capability requires either 'source' or non-empty 'sources'"
+            )
+        seen: set[str] = set()
+        for src in self.all_sources:
+            for resource in src.resources:
+                if resource in seen:
+                    raise ValueError(f"Duplicate ingestion resource '{resource}' across sources")
+                seen.add(resource)
+        return self
+
+    @property
+    def all_sources(self) -> list[IngestionSource]:
+        """Return configured ingestion sources normalized as a non-empty list."""
+        return [self.source] if self.source is not None else list(self.sources)
+
+    @property
+    def all_resources(self) -> list[str]:
+        """Return flattened resource table names across all configured sources."""
+        return [res for src in self.all_sources for res in src.resources]
 
 
 class MartContract(_StrictModel):
@@ -154,8 +184,11 @@ class TransformationCapability(_StrictModel):
 class ExportTarget(_StrictModel):
     name: str = Field(min_length=1)
     from_mart: str = Field(min_length=1, alias="fromMart")
-    destination: Literal["filesystem", "duckdb", "postgres", "s3", "gcs"] = "filesystem"
+    destination: Literal[
+        "filesystem", "duckdb", "postgres", "s3", "gcs", "webhook", "custom"
+    ] = "filesystem"
     format: Literal["parquet", "jsonl", "table"] = "parquet"
+    endpoint_env: str | None = Field(default=None, alias="endpointEnv")
 
 
 class ExportCapability(_StrictModel):
@@ -169,11 +202,18 @@ class BiCapability(_StrictModel):
     port: int = Field(default=8501, ge=1, le=65535)
 
 
+class ApiCapability(_StrictModel):
+    provider: str = "fastapi"
+    title: str | None = None
+    port: int = Field(default=8000, ge=1, le=65535)
+
+
 class ProductCapabilities(_StrictModel):
     ingestion: IngestionCapability | None = None
     transformation: TransformationCapability | None = None
     export: ExportCapability | None = None
     bi: BiCapability | None = None
+    api: ApiCapability | None = None
 
 
 class DataProduct(_StrictModel):
@@ -198,7 +238,7 @@ class DataProduct(_StrictModel):
     @field_validator("capabilities")
     @classmethod
     def _require_at_least_one_capability(cls, value: ProductCapabilities) -> ProductCapabilities:
-        if not any([value.ingestion, value.transformation, value.export, value.bi]):
+        if not any([value.ingestion, value.transformation, value.export, value.bi, value.api]):
             raise ValueError("DataProduct must declare at least one capability")
         return value
 

@@ -247,7 +247,7 @@ def render_workspace_info(console: Console, info: dict[str, Any]) -> None:
     ws_table.add_row("Python default", ws["defaults"]["python"])
     ws_table.add_row("Package manager", ws["defaults"]["package_manager"])
     ws_table.add_row("dpfVersion", ws["defaults"]["dpf_version"] or "none")
-    for cap in ("ingestion", "transformation", "export", "bi"):
+    for cap in ("ingestion", "transformation", "export", "bi", "api"):
         cfg = ws["providers"][cap]
         ws_table.add_row(
             f"Provider ({cap})", f"{cfg['default']} (allowed: {', '.join(cfg['allowed'])})"
@@ -298,6 +298,8 @@ def render_product_info(console: Console, info: dict[str, Any]) -> None:
         )
     if caps["bi"]:
         cap_parts.append(f"bi:{caps['bi']['provider']} (port {caps['bi']['port']})")
+    if caps["api"]:
+        cap_parts.append(f"api:{caps['api']['provider']} (port {caps['api']['port']})")
 
     local_state = info["local_state"]
     duckdb_str = (
@@ -425,6 +427,66 @@ def render_affected_table(console: Console, products: list[str]) -> None:
     console.print(table)
 
 
+def render_lineage_tree(console: Console, view: dict[str, Any]) -> None:
+    """Render `dpf lineage` workspace overview or single-product blast-radius tree."""
+    from rich.tree import Tree
+
+    platform = view["platform"]
+    target = view["product"]
+
+    if target is None:
+        tree = Tree(
+            f"[bold cyan]{platform['name']}[/bold cyan] "
+            f"[dim](prodEngine={platform['prod_engine']})[/dim]"
+        )
+        by_domain: dict[str, list[dict[str, Any]]] = {}
+        for prod in view["products"]:
+            by_domain.setdefault(prod["domain"], []).append(prod)
+
+        for domain in sorted(by_domain):
+            dom_node = tree.add(f"[bold]{domain}[/bold]")
+            for prod in by_domain[domain]:
+                caps = ", ".join(prod["capabilities"]) or "none"
+                marts = ", ".join(m["name"] for m in prod["marts"]) or "-"
+                consumes = ", ".join(prod["consumes"]) or "-"
+                label = (
+                    f"[cyan]{prod['id']}[/cyan] "
+                    f"[dim]({caps}; marts={marts}; consumes={consumes})[/dim]"
+                )
+                dom_node.add(label)
+        console.print(tree)
+        return
+
+    tree = Tree(
+        f"[bold cyan]{target['id']}[/bold cyan] "
+        f"[dim](owner={target['owner'] or '-'})[/dim]"
+    )
+    up_branch = tree.add("[bold teal]Upstream[/bold teal]")
+    if view["upstream_edges"]:
+        for edge in view["upstream_edges"]:
+            up_branch.add(f"{edge['from']} [dim]({edge['mart']})[/dim] -> {edge['to']}")
+    else:
+        up_branch.add("[dim]none[/dim]")
+
+    cap_branch = tree.add("[bold]Details[/bold]")
+    cap_branch.add(f"Capabilities: {', '.join(target['capabilities']) or 'none'}")
+    if target["datasets"]:
+        tables = [f"{ds['schema']}.{tbl}" for ds in target["datasets"] for tbl in ds["tables"]]
+        cap_branch.add(f"Raw datasets: {', '.join(tables)}")
+    if target["marts"]:
+        marts = [f"{m['schema']}.{m['name']}" for m in target["marts"]]
+        cap_branch.add(f"Exposed marts: {', '.join(marts)}")
+
+    down_branch = tree.add("[bold yellow]Downstream (blast radius)[/bold yellow]")
+    if view["downstream_edges"]:
+        for edge in view["downstream_edges"]:
+            down_branch.add(f"{edge['from']} [dim]({edge['mart']})[/dim] -> {edge['to']}")
+    else:
+        down_branch.add("[dim]none[/dim]")
+
+    console.print(tree)
+
+
 def render_sync_table(console: Console, actions: list[SyncAction], *, dry_run: bool) -> None:
     """Render pending or applied `dpf sync` actions as a Rich table."""
     from dpf.synthesizer import SyncActionKind
@@ -476,6 +538,8 @@ def build_status_rows(
             caps.append(f"export:{dp.capabilities.export.provider}")
         if dp.capabilities.bi:
             caps.append(f"bi:{dp.capabilities.bi.provider}")
+        if dp.capabilities.api:
+            caps.append(f"api:{dp.capabilities.api.provider}")
 
         product_prefix = f"{item.path.as_posix()}/"
         p_drift = sum(

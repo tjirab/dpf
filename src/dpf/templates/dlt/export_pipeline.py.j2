@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import os
+{% if has_sinks %}
+import sys
+{% endif %}
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -8,6 +11,16 @@ import dlt
 import duckdb
 
 PRODUCT_ROOT = Path(__file__).resolve().parent.parent
+{% if has_sinks %}
+if str(PRODUCT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PRODUCT_ROOT))
+
+from export.sink import (  # noqa: E402
+{% for st in sink_targets %}
+    sink_{{ st.slug }},
+{% endfor %}
+)
+{% endif %}
 DEFAULT_DB_PATH = PRODUCT_ROOT / "local_data" / "warehouse.duckdb"
 DEFAULT_EXPORT_DIR = PRODUCT_ROOT / "local_data" / "exports"
 
@@ -48,6 +61,36 @@ def _read_mart_rows(query: str) -> Iterator[dict]:
         cols = [desc[0] for desc in rel.description]
         for row in rel.fetchall():
             yield dict(zip(cols, row, strict=True))
+{% elif prod_engine == "snowflake" %}
+
+    import snowflake.connector
+
+    with snowflake.connector.connect(
+        account=os.environ.get("DPF_SNOWFLAKE_ACCOUNT", ""),
+        user=os.environ.get("DPF_SNOWFLAKE_USER", ""),
+        password=os.environ.get("DPF_SNOWFLAKE_PASSWORD", ""),
+        warehouse=os.environ.get("DPF_SNOWFLAKE_WAREHOUSE", ""),
+        database=os.environ.get("DPF_SNOWFLAKE_DATABASE", ""),
+        role=os.environ.get("DPF_SNOWFLAKE_ROLE", ""),
+    ) as conn:
+        with conn.cursor() as cur:
+            cur.execute(query)
+            cols = [desc[0] for desc in cur.description]
+            for row in cur.fetchall():
+                yield dict(zip(cols, row, strict=True))
+{% elif prod_engine == "bigquery" %}
+
+    from google.cloud import bigquery
+
+    client = bigquery.Client(
+        project=os.environ.get("DPF_BQ_PROJECT") or None,
+        location=os.environ.get("DPF_BQ_LOCATION") or None,
+    )
+    job = client.query(query)
+    rows_iter = job.result()
+    cols = [field.name for field in rows_iter.schema]
+    for row in rows_iter:
+        yield dict(zip(cols, tuple(row.values()), strict=True))
 {% else %}
 
     raise NotImplementedError(
@@ -66,6 +109,14 @@ def read_{{ target.from_mart }}() -> Iterator[dict]:
 def run_export() -> None:
     env = os.environ.get("DPF_ENV", "local")
 {% for target in targets %}
+{% if target.destination in ("webhook", "custom") %}
+    if env == "local" and os.environ.get("DPF_RUN_EXPORT_SINKS") != "1":
+        export_dir = PRODUCT_ROOT / "local_data" / "exports"
+        export_dir.mkdir(parents=True, exist_ok=True)
+        dest_{{ loop.index }} = dlt.destinations.filesystem(bucket_url=str(export_dir))
+    else:
+        dest_{{ loop.index }} = sink_{{ target.slug }}
+{% else %}
     if env == "local":
 {% if target.destination == "duckdb" %}
         out_db = PRODUCT_ROOT / "local_data" / "published_{{ target.name }}.duckdb"
@@ -78,16 +129,17 @@ def run_export() -> None:
 {% endif %}
     else:
         dest_{{ loop.index }} = os.environ.get("DPF_EXPORT_DESTINATION", "{{ target.destination }}")
+{% endif %}
 
     pipeline_{{ loop.index }} = dlt.pipeline(
-        pipeline_name="{{ slug }}_export_{{ target.name | replace('-', '_') }}",
+        pipeline_name="{{ slug }}_export_{{ target.slug }}",
         destination=dest_{{ loop.index }},
-        dataset_name="{{ target.name | replace('-', '_') }}",
+        dataset_name="{{ target.slug }}",
         pipelines_dir=str(PRODUCT_ROOT / ".dlt" / "pipelines"),
     )
     info_{{ loop.index }} = pipeline_{{ loop.index }}.run(
         read_{{ target.from_mart }}(),
-{% if target.format in ("parquet", "jsonl") and target.destination != "duckdb" %}
+{% if target.format in ("parquet", "jsonl") and target.destination not in ("duckdb", "webhook", "custom") %}
         loader_file_format="{{ target.format }}",
 {% endif %}
     )
