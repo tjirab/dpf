@@ -1,0 +1,35 @@
+# Changelog
+
+## [0.2.0](https://github.com/tjirab/dpf/compare/v0.1.0...v0.2.0) (2026-12-13)
+
+
+### Features
+
+* **cli:** add cursor and checkbox onboarding menus to dpf init ([#20](https://github.com/tjirab/dpf/issues/20)) ([07fa0c0](https://github.com/tjirab/dpf/commit/07fa0c07cb92c67c904622188652fa651dae3c59))
+* **cli:** add dpf info and dpf debug diagnostic commands ([#26](https://github.com/tjirab/dpf/issues/26)) ([88e67ec](https://github.com/tjirab/dpf/commit/88e67ec4db4109caf1f49065043af51f3ffeae09))
+* **cli:** auto-sync and validate workspace dependencies in dev, add, and sync ([#21](https://github.com/tjirab/dpf/issues/21)) ([b21ce3e](https://github.com/tjirab/dpf/commit/b21ce3e662bf8cb172d9f2e251c5f18eefc362a6))
+* **cli:** unify Rich table layouts and add --output table|json|txt ([#8](https://github.com/tjirab/dpf/issues/8)) ([60611e5](https://github.com/tjirab/dpf/commit/60611e5e95c8d4bc9b7ce874ff609a44c39426ad))
+* **cli:** upgrade CLI UX (interactive prompts, diffs, status, doctor, JSON output) ([53470e8](https://github.com/tjirab/dpf/commit/53470e866dffe4207aa8badfe1f6ca90c313d729))
+* **cli:** upgrade CLI UX with prompts, diffs, status, doctor, and JSON output (closes [#2](https://github.com/tjirab/dpf/issues/2)) ([d1b490d](https://github.com/tjirab/dpf/commit/d1b490d356b0887b18108a19c40c402a5a2b9407))
+* **contracts:** support cross-product consumes dependencies (closes [#4](https://github.com/tjirab/dpf/issues/4)) ([#15](https://github.com/tjirab/dpf/issues/15)) ([9e6b617](https://github.com/tjirab/dpf/commit/9e6b6172e1220545689b4bed4b31ab35dc93f7c5))
+* **core:** initialize Data Product Factory (dpf) CLI and two-pass synthesizer ([b36f08b](https://github.com/tjirab/dpf/commit/b36f08b07350f2f793dd5fe3360e7fb5713d1dd8))
+* **plugins:** add Streamlit BI, Dagster, and static catalog providers (closes [#6](https://github.com/tjirab/dpf/issues/6)) ([#17](https://github.com/tjirab/dpf/issues/17)) ([0069317](https://github.com/tjirab/dpf/commit/00693172c251688a4cb8ff735449f0a77354cd16))
+* **release:** add release-please GitHub releases and dpf upgrade command ([#24](https://github.com/tjirab/dpf/issues/24)) ([9e6e9eb](https://github.com/tjirab/dpf/commit/9e6e9eb5c5ce6735709f12b0094ad4b18ed5e991))
+* **sync:** detect orphaned managed files and add --prune ([#10](https://github.com/tjirab/dpf/issues/10)) ([ac21dbe](https://github.com/tjirab/dpf/commit/ac21dbeb0e316d43a8586afc37b2a9994b64023e))
+* **transform:** add dbt-core provider and engine-selection onboarding ([#19](https://github.com/tjirab/dpf/issues/19)) ([760f69c](https://github.com/tjirab/dpf/commit/760f69cff558f5076bb903b723d0fdb3bd8aa34b))
+
+
+### Bug Fixes
+
+* **ci:** declare dpf in synthesized workspace dev deps and CI fallback (closes [#1](https://github.com/tjirab/dpf/issues/1)) ([#9](https://github.com/tjirab/dpf/issues/9)) ([6e3964b](https://github.com/tjirab/dpf/commit/6e3964becff456038fde6f63b15e9fcabe50511e))
+* **models:** default dpfVersion to null so uv sync works without PyPI ([#22](https://github.com/tjirab/dpf/issues/22)) ([b8154dc](https://github.com/tjirab/dpf/commit/b8154dcf6366656a72f1f14a1e38dfbcafb9b0e8))
+
+
+### Performance Improvements
+
+* **cli:** lazily import heavy dependencies per subcommand ([#25](https://github.com/tjirab/dpf/issues/25)) ([5a27a86](https://github.com/tjirab/dpf/commit/5a27a86f71c88fa9a14a68f07204cae0f40b0131))
+
+
+### Documentation
+
+* **architecture:** document two-pass synthesis and lifecycle architecture ([#11](https://github.com/tjirab/dpf/issues/11)) ([535c6b3](https://github.com/tjirab/dpf/commit/535c6b37dddff0216acaa268764ad8643c9c9df5))

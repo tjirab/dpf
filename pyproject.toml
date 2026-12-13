@@ -1,6 +1,6 @@
 [project]
 name = "dpf"
-version = "0.1.0"
+version = "0.2.0"
 description = "Data Product Factory: synthesize and manage native dlt + SQLMesh + DuckDB data products in a monorepo"
 readme = "README.md"
 requires-python = ">=3.12"
