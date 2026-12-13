@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import posixpath
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -82,6 +83,28 @@ def collect_staging_tables(product_ir: ProductIR) -> list[tuple[str, str]]:
                 seen.add(table)
                 tables.append((ds.schema_name, table))
     return tables
+
+
+def collect_local_duckdb_attachments(product_ir: ProductIR) -> list[dict[str, str]]:
+    """Build deterministic local DuckDB ATTACH metadata for consumed upstream marts."""
+    attachments: list[dict[str, str]] = []
+    seen_schemas: set[str] = set()
+    transform_dir = posixpath.join(product_ir.product_path.as_posix(), "transform")
+    for mart in product_ir.consumed_marts:
+        if not mart.product_path or mart.schema_name in seen_schemas:
+            continue
+        seen_schemas.add(mart.schema_name)
+        upstream_db = posixpath.join(mart.product_path, "local_data", "warehouse.duckdb")
+        rel_path = posixpath.relpath(upstream_db, transform_dir)
+        attachments.append(
+            {
+                "alias": f"up_{mart.schema_name}",
+                "schema": mart.schema_name,
+                "env_var": f"DPF_UPSTREAM_{mart.schema_name.upper()}_DUCKDB",
+                "rel_path": rel_path,
+            }
+        )
+    return attachments
 
 
 def build_mart_registry_entries(

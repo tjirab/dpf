@@ -9,6 +9,7 @@ from dpf.ir import (
     FileOwnership,
     FileSpec,
     ProductIR,
+    collect_local_duckdb_attachments,
     collect_staging_tables,
     mart_contract_columns,
 )
@@ -83,6 +84,7 @@ class DbtTransformationProvider:
                 product_ir.dependencies.append(dep)
 
         sources = _build_dbt_sources(product_ir)
+        attached_upstreams = collect_local_duckdb_attachments(product_ir)
         files: list[FileSpec] = [
             FileSpec(
                 relative_path=base / "transform" / "dbt_project.yml",
@@ -95,6 +97,7 @@ class DbtTransformationProvider:
                     "dbt/profiles.yml.j2",
                     slug=schema_name,
                     prod_engine=prod_engine,
+                    attached_upstreams=attached_upstreams,
                 ),
                 ownership=FileOwnership.MANAGED,
             ),

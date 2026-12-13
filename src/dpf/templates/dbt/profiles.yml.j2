@@ -6,6 +6,14 @@
       path: "{{ "{{" }} env_var('DPF_LOCAL_DUCKDB_PATH', '../local_data/warehouse.duckdb') {{ "}}" }}"
       schema: {{ slug }}
       threads: 4
+{% if attached_upstreams %}
+      attach:
+{% for up in attached_upstreams %}
+        - path: "{{ "{{" }} env_var('{{ up.env_var }}', '{{ up.rel_path }}') {{ "}}" }}"
+          alias: {{ up.alias }}
+          read_only: true
+{% endfor %}
+{% endif %}
 {% if prod_engine == "snowflake" %}
     prod:
       type: snowflake

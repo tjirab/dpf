@@ -7,6 +7,7 @@ from dpf.ir import (
     FileOwnership,
     FileSpec,
     ProductIR,
+    collect_local_duckdb_attachments,
     collect_staging_tables,
     mart_contract_columns,
 )
@@ -47,6 +48,7 @@ class SqlmeshTransformationProvider:
             if dep not in product_ir.dependencies:
                 product_ir.dependencies.append(dep)
 
+        attached_upstreams = collect_local_duckdb_attachments(product_ir)
         files: list[FileSpec] = [
             FileSpec(
                 relative_path=base / "transform" / "config.yaml",
@@ -54,6 +56,7 @@ class SqlmeshTransformationProvider:
                     "sqlmesh/config.yaml.j2",
                     prod_engine=prod_engine,
                     dialect=transform.dialect,
+                    attached_upstreams=attached_upstreams,
                 ),
                 ownership=FileOwnership.MANAGED,
             ),

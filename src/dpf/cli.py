@@ -885,6 +885,11 @@ def debug(product: str | None, root_dir: Path, output_format: OutputFormat) -> N
     help="Snapshot dlt DuckDB schema into schemas/raw.yaml and re-sync external_models.yaml.",
 )
 @click.option("--test-only", is_flag=True, help="Run transformation tests only.")
+@click.option(
+    "--with-upstream",
+    is_flag=True,
+    help="Run upstream consumed products in topological order first.",
+)
 @click.option("--verbose", is_flag=True, help="Stream raw subprocess output directly.")
 @click.option(
     "--sync-deps/--no-sync-deps",
@@ -899,10 +904,13 @@ def dev(
     skip_export: bool,
     capture_schema: bool,
     test_only: bool,
+    with_upstream: bool,
     verbose: bool,
     sync_deps: bool,
 ) -> None:
     """Run local DuckDB ingest -> schema capture -> transform -> export for <domain>/<name>."""
+    from rich.markup import escape
+
     from dpf.runner import DevStepError, run_product_dev
 
     root = root_dir.resolve()
@@ -914,10 +922,10 @@ def dev(
         )
 
     def _on_start(idx: int, total: int, name: str) -> None:
-        out.print(f"[cyan][{idx}/{total}][/cyan] {name}...")
+        out.print(f"[cyan][{idx}/{total}][/cyan] {escape(name)}...")
 
     def _on_done(name: str, elapsed: float) -> None:
-        out.print(f"  [green]✓[/green] {name} ({elapsed:.2f}s)")
+        out.print(f"  [green]✓[/green] {escape(name)} ({elapsed:.2f}s)")
 
     try:
         result = run_product_dev(
@@ -927,6 +935,7 @@ def dev(
             skip_export=skip_export,
             capture_schema=capture_schema,
             test_only=test_only,
+            with_upstream=with_upstream,
             verbose=verbose,
             sync_deps=sync_deps,
             on_deps_sync=_on_deps_sync,
