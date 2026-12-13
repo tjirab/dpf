@@ -28,7 +28,7 @@ schemas/raw.yaml (optional)  ─┘   Pass 2: WorkspaceIR (monorepo)  ─► tra
     - `exposed_marts` (`ExposedMart`): contracted mart schema (`<domain>_<name>`), mart name, `unique_key`, `not_null`, derived column stubs, and `product_path` emitted by transformation.
     - `consumed_marts` (`ExposedMart`): upstream marts resolved from `consumes: ["<domain>/<name>.<mart>"]`.
   - Accumulated Python `dependencies` and emitted `FileSpec` objects.
-- **`WorkspaceIR`** aggregates `PlatformConfig` and **all** `ProductIR` objects during Pass 2 so horizontal providers can synthesize repo-wide files (`pyproject.toml`, `.gitignore`, GitHub Actions workflows, `CODEOWNERS`, Dagster definitions, and the static catalog).
+- **`WorkspaceIR`** aggregates `PlatformConfig` and **all** `ProductIR` objects during Pass 2 so horizontal providers can synthesize repo-wide files (`pyproject.toml`, `.gitignore`, GitHub Actions workflows, `CODEOWNERS`, Dagster definitions, and the static + interactive HTML catalog).
 
 **Why use an IR?** It decouples capability providers from each other's file formats:
 - `SqlmeshTransformationProvider` and `DbtTransformationProvider` don't inspect `ingest/pipeline.py` or `dlt` templates—they simply read `product_ir.exposed_datasets` and `product_ir.consumed_marts`.
@@ -43,7 +43,7 @@ Every file synthesized by `dpf` has a `FileOwnership` (`src/dpf/ir.py`) that def
 
 | Category | Header on Disk | First `dpf sync` | Subsequent `dpf sync` | Checked by `dpf check` | Owner |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`[MANAGED]`** | `# DO NOT EDIT - Managed by dpf (sha256:...)` (or `-- DO NOT EDIT ...` for `.sql`) | Created with SHA-256 header | **Overwritten** if rendered output changed | **Yes** (missing, header removed, checksum mismatch, or out of sync with manifest) | **`dpf` (automated)** |
+| **`[MANAGED]`** | `# DO NOT EDIT - Managed by dpf (sha256:...)` (`--` for `.sql`, `<!-- ... -->` for `.html`) | Created with SHA-256 header | **Overwritten** if rendered output changed | **Yes** (missing, header removed, checksum mismatch, or out of sync with manifest) | **`dpf` (automated)** |
 | **`[SCAFFOLD]`** | None | Created only if missing | **Skipped** (`UNCHANGED`) once on disk | **No** (free to edit) | **Domain Engineer** |
 | **User-Authored & State** | None | Not synthesized by `dpf sync` | Untouched (`platform.yaml`, `data-product.yaml`, `schemas/raw.yaml`) | Validated as inputs (`platform.yaml`, `data-product.yaml`) | **Platform / Domain Team** (`schemas/raw.yaml` auto-updated by `dpf dev` / `dpf capture-schema`) |
 
@@ -61,28 +61,33 @@ Every file synthesized by `dpf` has a `FileOwnership` (`src/dpf/ir.py`) that def
 | `.github/workflows/product-<domain>-<name>.yml` | `[MANAGED]` | `GitHubActionsWorkspaceProvider` | Per-product cron/push pipeline workflow |
 | `.github/CODEOWNERS` | `[MANAGED]` | `CodeownersWorkspaceProvider` | Maps `/products/<domain>/<name>/` to `metadata.owner` |
 | `orchestration/dagster_definitions.py` | `[MANAGED]` | `DagsterWorkspaceProvider` | Dagster `@asset` graph + schedules (when `generateDagster: true`) |
-| `catalog/catalog.yaml`, `catalog/CATALOG.md` | `[MANAGED]` | `CatalogWorkspaceProvider` | Machine-readable catalog + Mermaid lineage (when `generateCatalog: true`) |
+| `catalog/catalog.yaml`, `catalog/CATALOG.md`, `catalog/index.html` | `[MANAGED]` | `CatalogWorkspaceProvider` | Machine-readable catalog, Mermaid lineage, and interactive SVG explorer (when `generateCatalog: true`) |
 | `products/<d>/<n>/data-product.yaml` | User (Domain) | `dpf add` / Domain team | Declarative product manifest (`consumes`, `capabilities`) |
 | `products/<d>/<n>/pyproject.toml` | `[MANAGED]` | `CoreWorkspaceProvider` | `uv` workspace member package (`dpf-<domain>-<name>`) |
 | `products/<d>/<n>/schemas/raw.yaml` | State Snapshot | `dpf dev` / `dpf capture-schema` | Captured DuckDB raw table columns & normalized SQL types |
 | `products/<d>/<n>/.dlt/config.toml` | `[MANAGED]` | `DltIngestionProvider` | Non-secret `dlt` configuration |
 | `products/<d>/<n>/.dlt/secrets.toml.example` | `[MANAGED]` | `DltIngestionProvider` | Example credentials template tailored to `prodEngine` |
 | `products/<d>/<n>/ingest/pipeline.py` | `[MANAGED]` | `DltIngestionProvider` | Runs `dlt` pipeline targeting DuckDB (`local`) or `prodEngine` |
-| `products/<d>/<n>/ingest/source.py` | `[SCAFFOLD]` | `DltIngestionProvider` | Custom `@dlt.resource` extractors (when `source.type == "custom"`) |
-| `products/<d>/<n>/transform/config.yaml` | `[MANAGED]` | `SqlmeshTransformationProvider` | SQLMesh `local` DuckDB + conditional `prod` gateway |
+| `products/<d>/<n>/ingest/registry.py` | `[MANAGED]` | `DltIngestionProvider` | Auto-wires all custom `ingest/resources/*.py` modules |
+| `products/<d>/<n>/ingest/resources/<res>.py` | `[SCAFFOLD]` | `DltIngestionProvider` | Per-resource `@dlt.resource` extractor (when custom sources exist) |
+| `products/<d>/<n>/ingest/source.py` | `[SCAFFOLD]` | `DltIngestionProvider` | Re-exports `build_resources` from `ingest.registry` |
+| `products/<d>/<n>/transform/config.yaml` | `[MANAGED]` | `SqlmeshTransformationProvider` | SQLMesh `local` DuckDB (`catalogs:` for consumed upstreams) + conditional `prod` gateway |
 | `products/<d>/<n>/transform/external_models.yaml` | `[MANAGED]` | `SqlmeshTransformationProvider` | SQLMesh external schemas for `exposed_datasets` + `consumed_marts` |
 | `products/<d>/<n>/transform/dbt_project.yml` | `[MANAGED]` | `DbtTransformationProvider` | dbt project config (`profile: <domain>_<name>`) |
-| `products/<d>/<n>/transform/profiles.yml` | `[MANAGED]` | `DbtTransformationProvider` | dbt `local` DuckDB + `prod` target for `prodEngine` |
+| `products/<d>/<n>/transform/profiles.yml` | `[MANAGED]` | `DbtTransformationProvider` | dbt `local` DuckDB (with read-only `attach:` for consumed upstreams) + `prod` target |
 | `products/<d>/<n>/transform/models/sources.yml` | `[MANAGED]` | `DbtTransformationProvider` | dbt `source()` declarations for `exposed_datasets` + `consumed_marts` |
 | `products/<d>/<n>/transform/models/marts/schema.yml` | `[MANAGED]` | `DbtTransformationProvider` | dbt `unique` / `not_null` tests derived from `MartContract` |
 | `products/<d>/<n>/transform/tests/assert_*_unique_key.sql` | `[MANAGED]` | `DbtTransformationProvider` | Composite `uniqueKey` singular dbt test (when > 1 key column) |
-| `products/<d>/<n>/transform/models/staging/stg_<name>.sql` | `[SCAFFOLD]` | SQLMesh / dbt provider | Initial staging SQL selecting from first raw resource |
+| `products/<d>/<n>/transform/models/staging/stg_<res>.sql` | `[SCAFFOLD]` | SQLMesh / dbt provider | Per-resource staging SQL selecting from `raw_<d>_<n>.<res>` |
 | `products/<d>/<n>/transform/models/marts/<mart>.sql` | `[SCAFFOLD]` | SQLMesh / dbt provider | Starter mart SQL model (with contract audits for SQLMesh) |
 | `products/<d>/<n>/transform/tests/test_<mart>.yaml` | `[SCAFFOLD]` | `SqlmeshTransformationProvider` | Starter SQLMesh YAML unit test |
 | `products/<d>/<n>/transform/models/marts/unit_tests.yml` | `[SCAFFOLD]` | `DbtTransformationProvider` | Starter dbt unit tests |
 | `products/<d>/<n>/export/pipeline.py` | `[MANAGED]` | `DltExportProvider` | Reads `<domain>_<name>.<fromMart>` and exports via `dlt` |
+| `products/<d>/<n>/export/sink.py` | `[SCAFFOLD]` | `DltExportProvider` | `@dlt.destination` webhook/custom rETL sinks |
 | `products/<d>/<n>/bi/dpf_marts.py` | `[MANAGED]` | `StreamlitBiProvider` | `MARTS` registry + `load_mart()` query helper |
 | `products/<d>/<n>/bi/app.py` | `[SCAFFOLD]` | `StreamlitBiProvider` | Streamlit UI importing `MARTS` and `load_mart` from `bi/dpf_marts.py` |
+| `products/<d>/<n>/api/dpf_marts.py` | `[MANAGED]` | `FastApiProvider` | `MARTS` registry + `load_mart()` query helper |
+| `products/<d>/<n>/api/main.py` | `[SCAFFOLD]` | `FastApiProvider` | FastAPI app (`/health`, `/marts`, `/marts/{mart_id}`) importing `api/dpf_marts.py` |
 
 ---
 
@@ -265,17 +270,17 @@ Suppose `billing/invoices` already ingests `invoices` and you want to add `credi
          resources: [invoices, credit_notes]
    ```
 2. **Update extraction** (if `source.type == "custom"`):
-   - Because `ingest/source.py` is `[SCAFFOLD]`, `dpf sync` will **not** overwrite it. Add `@dlt.resource(name="credit_notes", ...)` and include it in `build_resources()` in `ingest/source.py`.
+   - Because custom resources live in per-resource `[SCAFFOLD]` files (`ingest/resources/credit_notes.py`) and `[MANAGED]` `ingest/registry.py` auto-wires all declared resources, existing `ingest/resources/invoices.py` edits are preserved untouched.
    - *(If `source.type == "verified"`, `[MANAGED]` `ingest/pipeline.py` updates automatically via `dpf sync` to include `.with_resources("invoices", "credit_notes")`.)*
 3. **Sync & capture schema**:
    ```bash
    dpf sync
    dpf dev billing/invoices
    ```
+   - `dpf sync` scaffolds `transform/models/staging/stg_credit_notes.sql` automatically while leaving existing `stg_invoices.sql` edits untouched.
    - `dpf dev` ingests `credit_notes` into `raw_billing_invoices.credit_notes`, captures its columns into `schemas/raw.yaml`, and re-syncs `[MANAGED]` `external_models.yaml` / `sources.yml`.
-4. **Wire into downstream SQL / marts** (domain-owned `[SCAFFOLD]`):
-   - Staging/mart `.sql` files are `[SCAFFOLD]`, so add a new `models/staging/stg_credit_notes.sql` (or join `raw_billing_invoices.credit_notes` in an existing staging/mart model) and add any new marts to `data-product.yaml` (`transformation.marts`).
-   - Run `dpf sync` (to scaffold new mart SQL/tests if you added a new mart) and `dpf dev billing/invoices` to test and build.
+4. **Wire into marts** (domain-owned `[SCAFFOLD]`):
+   - Join `stg_credit_notes` in a mart model or add a new mart to `data-product.yaml` (`transformation.marts`), then run `dpf dev billing/invoices` to test and build.
 
 ### Workflow D4: Consume Another Data Product's Mart
 
@@ -288,8 +293,16 @@ To build a downstream analytics, export, or BI product from another product's co
    ```
 2. Run `dpf sync`:
    - `dpf` validates that `billing/invoices` and `mart_monthly_revenue` exist (and no cycles exist).
-   - Downstream `transform/external_models.yaml` (or `models/sources.yml`) and `bi/dpf_marts.py` are wired automatically to `billing_invoices.mart_monthly_revenue`.
-3. Reference `billing_invoices.mart_monthly_revenue` in your downstream `[SCAFFOLD]` SQL models (or select it in `bi/app.py`).
+   - Downstream `transform/external_models.yaml` (or `models/sources.yml`), local DuckDB `ATTACH` / `catalogs:` configs, `bi/dpf_marts.py`, and `api/dpf_marts.py` are wired automatically to `billing_invoices.mart_monthly_revenue`.
+3. Reference `billing_invoices.mart_monthly_revenue` in your downstream `[SCAFFOLD]` SQL models (or select it in `bi/app.py` / `api/main.py`). To build missing upstream DuckDB state locally before running your product, pass `--with-upstream`:
+   ```bash
+   dpf dev analytics/revenue --with-upstream
+   ```
+4. Inspect upstream/downstream lineage and blast radius anytime in the terminal or browser:
+   ```bash
+   dpf lineage analytics/revenue
+   dpf explore --serve
+   ```
 
 ### Workflow D5: Pre-PR Verification & Optional Eject
 
