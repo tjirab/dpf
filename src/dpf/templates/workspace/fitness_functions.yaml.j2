@@ -1,14 +1,9 @@
-engine: {{ engine }}
-{% if dialect %}
-dialect: {{ dialect }}
-{% endif %}
+provider: {{ provider }}
 layers:
   order:
     - staging
     - intermediate
     - marts
-  rules:
-    - layer: marts
-      allowed_upstream:
-        - staging
-        - intermediate
+checks:
+  layer_integrity:
+    enabled: true

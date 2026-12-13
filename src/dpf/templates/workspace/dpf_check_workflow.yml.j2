@@ -64,8 +64,8 @@ jobs:
         if: steps.tff-check.outputs.enabled == 'true'
         uses: tjirab/tff@v1
         with:
-          project-dir: products/${{ "{{" }} matrix.product {{ "}}" }}/transform
-          config: products/${{ "{{" }} matrix.product {{ "}}" }}/transform/fitness_functions.yaml
+          project: products/${{ "{{" }} matrix.product {{ "}}" }}/transform
+          config: fitness_functions.yaml
 {% if tff_fail_under is not none %}
           fail-under: {{ tff_fail_under }}
 {% endif %}

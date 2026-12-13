@@ -227,16 +227,18 @@ def test_tff_workspace_provider_and_ci_wiring_end_to_end(tmp_path: Path) -> None
     assert not (repo / "products/custom/spark_job/transform/fitness_functions.yaml").exists()
 
     sqlmesh_ff = yaml.safe_load(sqlmesh_ff_path.read_text(encoding="utf-8"))
-    assert sqlmesh_ff["engine"] == "sqlmesh"
-    assert sqlmesh_ff["dialect"] == "duckdb"
-    assert sqlmesh_ff["layers"]["order"] == ["staging", "intermediate", "marts"]
-    assert sqlmesh_ff["layers"]["rules"] == [
-        {"layer": "marts", "allowed_upstream": ["staging", "intermediate"]}
-    ]
+    assert sqlmesh_ff == {
+        "provider": "sqlmesh",
+        "layers": {"order": ["staging", "intermediate", "marts"]},
+        "checks": {"layer_integrity": {"enabled": True}},
+    }
 
     dbt_ff = yaml.safe_load(dbt_ff_path.read_text(encoding="utf-8"))
-    assert dbt_ff["engine"] == "dbt"
-    assert "dialect" not in dbt_ff
+    assert dbt_ff == {
+        "provider": "dbt",
+        "layers": {"order": ["staging", "intermediate", "marts"]},
+        "checks": {"layer_integrity": {"enabled": True}},
+    }
 
     wf_no_gate = yaml.safe_load(
         (repo / ".github/workflows/dpf-check.yml").read_text(encoding="utf-8")
@@ -246,7 +248,10 @@ def test_tff_workspace_provider_and_ci_wiring_end_to_end(tmp_path: Path) -> None
         for s in wf_no_gate["jobs"]["test-affected"]["steps"]
         if s.get("uses") == "tjirab/tff@v1"
     )
-    assert "fail-under" not in tff_step["with"]
+    assert tff_step["with"] == {
+        "project": "products/${{ matrix.product }}/transform",
+        "config": "fitness_functions.yaml",
+    }
 
     # Set failUnder=80 -> rendered in workflow
     plat["policies"]["fitnessFunctions"] = {"enabled": True, "failUnder": 80}
@@ -260,7 +265,11 @@ def test_tff_workspace_provider_and_ci_wiring_end_to_end(tmp_path: Path) -> None
         for s in wf_gated["jobs"]["test-affected"]["steps"]
         if s.get("uses") == "tjirab/tff@v1"
     )
-    assert tff_step_gated["with"]["fail-under"] == 80
+    assert tff_step_gated["with"] == {
+        "project": "products/${{ matrix.product }}/transform",
+        "config": "fitness_functions.yaml",
+        "fail-under": 80,
+    }
 
     # Disable fitnessFunctions + sync --prune removes managed fitness_functions.yaml files
     plat["policies"]["fitnessFunctions"] = {"enabled": False}

@@ -126,14 +126,12 @@ class TffWorkspaceProvider:
             transform = product.manifest.capabilities.transformation
             if transform is None or transform.provider not in _TFF_SUPPORTED_ENGINES:
                 continue
-            dialect = transform.dialect if transform.provider == "sqlmesh" else None
             files.append(
                 FileSpec(
                     relative_path=product.product_path / "transform" / "fitness_functions.yaml",
                     content=render_template(
                         "workspace/fitness_functions.yaml.j2",
-                        engine=transform.provider,
-                        dialect=dialect,
+                        provider=transform.provider,
                     ),
                     ownership=FileOwnership.MANAGED,
                 )
