@@ -73,7 +73,7 @@ Run `make uninstall` (or `dpf upgrade --force`) when you want to switch back to 
 
 `dpf` uses a **two-pass compilation pipeline** (`ProductIR` -> `WorkspaceIR`) extensible via Python `entry_points`:
 
-- **Product providers** (Pass 1): `dpf.providers.ingestion`, `dpf.providers.transformation`, `dpf.providers.export`
+- **Product providers** (Pass 1): `dpf.providers.ingestion`, `dpf.providers.transformation`, `dpf.providers.export`, `dpf.providers.bi`
 - **Horizontal workspace providers** (Pass 2): `dpf.workspace.providers`
 
 ```toml
@@ -81,3 +81,10 @@ Run `make uninstall` (or `dpf upgrade --force`) when you want to switch back to 
 [project.entry-points."dpf.workspace.providers"]
 datahub = "my_dpf_plugin:DataHubCatalogProvider"
 ```
+
+---
+
+## Documentation
+
+- [docs/workflows.md](docs/workflows.md) — Plain-language IR overview, `[MANAGED]` vs `[SCAFFOLD]` ownership matrix, end-to-end capability glue flow, and Platform / Domain Engineer workflows.
+- [docs/architecture.md](docs/architecture.md) — Compiler architecture, manifest schemas, two-pass IR engine, drift detection, and CI integration.

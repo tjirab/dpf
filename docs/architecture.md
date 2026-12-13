@@ -2,15 +2,17 @@
 
 ## 1. Overview & Design Philosophy
 
-Data Product Factory (`dpf`) is a **compile-time monorepo synthesizer and lifecycle manager** for data platforms built on `dlt`, `SQLMesh`, `DuckDB`, `uv`, and GitHub Actions.
+Data Product Factory (`dpf`) is a **compile-time monorepo synthesizer and lifecycle manager** for data platforms built on `dlt`, `SQLMesh`, `dbt-core`, `DuckDB`, `Streamlit`, `uv`, and GitHub Actions.
 
 Rather than wrapping underlying tools in a custom runtime abstraction, `dpf` follows a **Projen-style synthesis model**:
 
-- **Compile, don't wrap:** `dpf` reads declarative YAML manifests (`platform.yaml` and `products/<domain>/<name>/data-product.yaml`) and compiles them into native `dlt` Python pipelines, `SQLMesh` configs/models/audits, `uv` workspace manifests, and GitHub Actions workflows.
-- **Zero runtime lock-in:** Once synthesized, data products execute directly with standard `python`, `dlt`, and `sqlmesh` CLIs. Any product can opt out permanently via `dpf eject <domain>/<name>`.
+- **Compile, don't wrap:** `dpf` reads declarative YAML manifests (`platform.yaml` and `products/<domain>/<name>/data-product.yaml`) and compiles them into native `dlt` Python pipelines, `SQLMesh` or `dbt-core` configs/models/tests, `Streamlit` apps, `uv` workspace manifests, and GitHub Actions workflows.
+- **Zero runtime lock-in:** Once synthesized, data products execute directly with standard `python`, `dlt`, `sqlmesh`, `dbt`, and `streamlit` CLIs. Any product can opt out permanently via `dpf eject <domain>/<name>`.
 - **Two-persona separation:**
   - **Platform engineering** owns `platform.yaml` (target production engine, approved providers, governance policies, CI enforcement).
-  - **Domain teams** own `products/<domain>/<name>/data-product.yaml`, custom ingestion extractors, SQL transformations, and unit tests.
+  - **Domain teams** own `products/<domain>/<name>/data-product.yaml`, custom ingestion extractors, SQL transformations, BI apps, and unit tests.
+
+> For step-by-step **Platform Engineer** and **Domain Engineer** workflows, the complete `[MANAGED]` vs `[SCAFFOLD]` ownership matrix, and a capability-by-capability glue walkthrough, see [workflows.md](workflows.md).
 
 ---
 
@@ -70,7 +72,10 @@ flowchart TB
 | `src/dpf/engine.py` | Two-pass compilation orchestrator (`resolve_workspace`). |
 | `src/dpf/providers/dlt.py` | `DltIngestionProvider` and `DltExportProvider` (Pass 1). |
 | `src/dpf/providers/sqlmesh.py` | `SqlmeshTransformationProvider` (Pass 1). |
+| `src/dpf/providers/dbt.py` | `DbtTransformationProvider` (Pass 1). |
+| `src/dpf/providers/bi.py` | `StreamlitBiProvider` (Pass 1). |
 | `src/dpf/providers/workspace.py` | `CoreWorkspaceProvider`, `GitHubActionsWorkspaceProvider`, and `CodeownersWorkspaceProvider` (Pass 2). |
+| `src/dpf/providers/extensions.py` | `DagsterWorkspaceProvider` and `CatalogWorkspaceProvider` (Pass 2). |
 | `src/dpf/templates/` | Jinja2 templates rendered with `StrictUndefined` via `render_template`. |
 | `src/dpf/synthesizer.py` | Idempotent sync planner, SHA-256 managed header rendering, drift verification, orphan detection, and `--prune` deletion. |
 | `src/dpf/runner.py` | Local DuckDB dev pipeline (`dpf dev`), schema introspection (`capture_raw_schemas`), toolchain checks (`dpf doctor`), and `eject_product`. |
@@ -94,9 +99,9 @@ Located at the monorepo root, `platform.yaml` defines platform-wide defaults, pr
   - `python` (default `"3.12"`), `packageManager` (`"uv"`), `localEngine` (`"duckdb"`).
   - `prodEngine`: `"snowflake" | "bigquery" | "postgres" | "motherduck"`.
   - `dpfVersion`: Optional PEP 508 specifier, version, VCS/file URL, or local path included in root `[dependency-groups].dev` (defaults to `null`, omitting `dpf` from dev deps and installing the CLI in CI via `uv tool install`).
-- **`providers`**: `allowed` list and `default` provider name for `ingestion`, `transformation`, and `export`.
+- **`providers`**: `allowed` list and `default` provider name for `ingestion`, `transformation`, `export`, and `bi`.
 - **`policies`**:
-  - `requireOwner`, `requireDomainTag`, `enforceManagedCheckInCI`, `requireMartContracts`, `generateCodeowners`, and optional `allowedExportDestinations`.
+  - `requireOwner`, `requireDomainTag`, `enforceManagedCheckInCI`, `requireMartContracts`, `generateCodeowners`, `generateDagster`, `generateCatalog`, and optional `allowedExportDestinations`.
 
 ### `products/<domain>/<name>/data-product.yaml` (`DataProduct`)
 
@@ -104,10 +109,12 @@ Discovered automatically by `discover_products(root)` via `products/*/*/data-pro
 
 - **`managed`** (bool, default `true`): Controls whether Pass 1 synthesizes managed files for the product and whether `dpf check` tracks its files.
 - **`metadata`**: `name`, `domain`, `owner`, `tags`.
+- **`consumes`** (optional `list[str]`): Cross-product mart references in `<domain>/<name>.<mart>` format.
 - **`capabilities`** (at least one required):
   - `ingestion`: `provider` (`"dlt"`), `source` (`type: "verified" | "custom"`, `name`, `resources`, `writeDisposition: "merge" | "append" | "replace"`, `primaryKey`), optional `schedule` cron string.
-  - `transformation`: `provider` (`"sqlmesh"`), `dialect`, `marts` (each with `name` and `contract: { uniqueKey, notNull }`).
+  - `transformation`: `provider` (`"sqlmesh" | "dbt"`), `dialect`, `marts` (each with `name` and `contract: { uniqueKey, notNull }`).
   - `export`: `provider` (`"dlt"`), `targets` (each with `name`, `fromMart`, `destination: "filesystem" | "duckdb" | "postgres" | "s3" | "gcs"`, `format: "parquet" | "jsonl" | "table"`).
+  - `bi`: `provider` (`"streamlit"`), optional `title`, `port` (default `8501`).
 
 ### Generated Monorepo Tree
 
@@ -121,6 +128,11 @@ Discovered automatically by `discover_products(root)` via `products/*/*/data-pro
 │   └── workflows/
 │       ├── dpf-check.yml                      # [MANAGED] PR/main check + affected dpf dev matrix
 │       └── product-<domain>-<name>.yml        # [MANAGED] Per-product cron & push workflow
+├── orchestration/
+│   └── dagster_definitions.py                 # [MANAGED] Optional Dagster assets & schedules
+├── catalog/
+│   ├── catalog.yaml                           # [MANAGED] Optional static catalog metadata
+│   └── CATALOG.md                             # [MANAGED] Optional catalog + Mermaid lineage
 └── products/
     └── <domain>/<name>/
         ├── data-product.yaml                  # Domain-owned spec
@@ -133,20 +145,30 @@ Discovered automatically by `discover_products(root)` via `products/*/*/data-pro
         ├── ingest/
         │   ├── pipeline.py                    # [MANAGED] Entrypoint switching local DuckDB vs prodEngine
         │   └── source.py                      # [SCAFFOLD] Custom @dlt.resource extractor (if type == custom)
-        ├── transform/
-        │   ├── config.yaml                    # [MANAGED] SQLMesh local DuckDB + conditional prod gateway
-        │   ├── external_models.yaml           # [MANAGED] Wired from ProductIR.exposed_datasets
+        ├── transform/                         # Either SQLMesh or dbt-core layout:
+        │   ├── config.yaml / dbt_project.yml  # [MANAGED]
+        │   ├── external_models.yaml           # [MANAGED] SQLMesh inputs (datasets + consumed_marts)
+        │   ├── profiles.yml                   # [MANAGED] dbt local DuckDB + prod targets
         │   ├── models/
+        │   │   ├── sources.yml                # [MANAGED] dbt sources (datasets + consumed_marts)
         │   │   ├── staging/stg_<name>.sql     # [SCAFFOLD] Initial staging SQL model
-        │   │   └── marts/<mart>.sql           # [SCAFFOLD] Mart SQL model with contract audits
-        │   └── tests/test_<mart>.yaml         # [SCAFFOLD] Starter SQLMesh unit test
-        └── export/
-            └── pipeline.py                    # [MANAGED] Reads DuckDB marts and exports via dlt
+        │   │   └── marts/
+        │   │       ├── <mart>.sql             # [SCAFFOLD] Mart SQL model
+        │   │       ├── schema.yml             # [MANAGED] dbt contract tests
+        │   │       └── unit_tests.yml         # [SCAFFOLD] dbt unit tests
+        │   └── tests/                         # [SCAFFOLD] SQLMesh YAML tests or [MANAGED] dbt composite key test
+        ├── export/
+        │   └── pipeline.py                    # [MANAGED] Reads DuckDB/prod marts and exports via dlt
+        └── bi/
+            ├── dpf_marts.py                   # [MANAGED] Mart metadata registry + load_mart() helper
+            └── app.py                         # [SCAFFOLD] Streamlit dashboard importing bi/dpf_marts.py
 ```
 
 ---
 
 ## 4. Two-Pass Compilation Engine (`ProductIR` -> `WorkspaceIR`)
+
+An **Intermediate Representation (IR)** is the compiler's internal data model (`src/dpf/ir.py`) sitting between declarative YAML manifests (`platform.yaml`, `data-product.yaml`, `schemas/raw.yaml`) and synthesized tool-native files. Using an IR decouples providers from each other's file formats: upstream capabilities attach structured contracts (`ExposedDataset`, `ExposedMart`, `consumed_marts`, `dependencies`) to `ProductIR`, and downstream or horizontal providers read those contracts instead of parsing another tool's generated files.
 
 `dpf` separates **per-product resolution** from **cross-monorepo horizontal synthesis** via two passes in `resolve_workspace()` (`src/dpf/engine.py`):
 
@@ -155,9 +177,10 @@ flowchart LR
     subgraph Pass1["Pass 1: Per-Product Resolution (ProductCapabilityProvider)"]
         direction TB
         Ing["DltIngestionProvider<br/>emits .dlt/*, ingest/*<br/>populates exposed_datasets + deps"]
-        Trans["SqlmeshTransformationProvider<br/>reads exposed_datasets<br/>emits transform/*<br/>populates exposed_marts + deps"]
+        Trans["Sqlmesh / Dbt Provider<br/>reads exposed_datasets + consumed_marts<br/>emits transform/*<br/>populates exposed_marts + deps"]
         Exp["DltExportProvider<br/>emits export/pipeline.py<br/>appends deps"]
-        Ing --> Trans --> Exp
+        Bi["StreamlitBiProvider<br/>reads exposed_marts + consumed_marts<br/>emits bi/* + deps"]
+        Ing --> Trans --> Exp --> Bi
     end
 
     subgraph Pass2["Pass 2: Horizontal Resolution (WorkspaceCapabilityProvider)"]
@@ -165,6 +188,7 @@ flowchart LR
         Core["CoreWorkspaceProvider<br/>root pyproject.toml,<br/>member pyproject.toml, .gitignore"]
         GHA["GitHubActionsWorkspaceProvider<br/>dpf-check.yml +<br/>product-&lt;domain&gt;-&lt;name&gt;.yml"]
         Owners["CodeownersWorkspaceProvider<br/>.github/CODEOWNERS"]
+        Ext["Dagster & Catalog Providers<br/>dagster_definitions.py + catalog/*"]
     end
 
     Manifests["LoadedProduct[] + raw_schemas"] --> Pass1
@@ -174,29 +198,33 @@ flowchart LR
 
 ### Pass 1: Product Capability Providers
 
-For each discovered `LoadedProduct`, `resolve_workspace()` loads optional `schemas/raw.yaml` into `ProductIR.raw_schemas` and, if `manifest.managed` is `True`, runs the ordered `ProductCapabilityProvider`s (`ingestion` -> `transformation` -> `export`):
+Products are first topologically ordered by `consumes` (`_order_products_by_consumes`) so upstream `ProductIR.exposed_marts` are resolved before downstream products collect `ProductIR.consumed_marts`. For each `LoadedProduct`, `resolve_workspace()` loads optional `schemas/raw.yaml` into `ProductIR.raw_schemas` and, if `manifest.managed` is `True`, runs the ordered `ProductCapabilityProvider`s (`ingestion` -> `transformation` -> `export` -> `bi`):
 
 1. **`DltIngestionProvider` (`dlt`)**:
    - Registers an `ExposedDataset` on `ProductIR` with `schema_name="raw_<domain>_<name>"`, `table_names=source.resources`, `primary_key`, and `table_columns=product_ir.raw_schemas`.
    - Adds `dlt[duckdb,parquet]>=1.4.0` and `duckdb>=1.3.2,<2.0` to `product_ir.dependencies`.
    - Emits managed `.dlt/config.toml`, `.dlt/secrets.toml.example`, and `ingest/pipeline.py`, plus scaffolded `ingest/source.py` when `source.type == "custom"`.
-2. **`SqlmeshTransformationProvider` (`sqlmesh`)**:
-   - Adds `sqlmesh>=0.140.0` and `duckdb>=1.3.2,<2.0` to `product_ir.dependencies`.
-   - Reads `product_ir.exposed_datasets` to render `transform/external_models.yaml`. If `schemas/raw.yaml` has been captured, exact column names and normalized SQL types are emitted; otherwise placeholder columns (`id: TEXT`, `sample_value: BIGINT`) are used until schema capture runs.
-   - Emits managed `transform/config.yaml` with a `local` DuckDB gateway and a conditional `prod` gateway (`{% if env_var('DPF_ENV', 'local') == 'prod' %}`) tailored to `platform.defaults.prodEngine`.
-   - Converts each mart's `MartContract` into SQLMesh audits (`unique_values` / `unique_combination_of_columns` and `not_null`), registers `ExposedMart` on `ProductIR`, and scaffolds staging SQL, mart SQL, and YAML unit tests.
+2. **`SqlmeshTransformationProvider` (`sqlmesh`) / `DbtTransformationProvider` (`dbt`)**:
+   - Adds `sqlmesh` (or `dbt-core` + `dbt-duckdb`) and `duckdb` dependencies to `product_ir.dependencies`.
+   - Reads `product_ir.exposed_datasets` and `product_ir.consumed_marts` to render `transform/external_models.yaml` (SQLMesh) or `transform/models/sources.yml` (dbt). When `schemas/raw.yaml` has been captured, exact column names and normalized SQL types are emitted; otherwise placeholder columns (`id: TEXT`, `sample_value: BIGINT`) are used for SQLMesh external models until schema capture runs.
+   - Emits managed engine configuration (`transform/config.yaml` for SQLMesh; `dbt_project.yml` + `profiles.yml` for dbt) switching between local DuckDB and `platform.defaults.prodEngine` via `DPF_ENV`.
+   - Translates each mart's `MartContract` into SQLMesh audits (`unique_values` / `unique_combination_of_columns` and `not_null`) or dbt `schema.yml` tests + composite key assertions, registers `ExposedMart` on `ProductIR`, and scaffolds staging SQL, mart SQL, and unit tests.
 3. **`DltExportProvider` (`dlt`)**:
-   - Adds `dlt` / `duckdb` dependencies and emits managed `export/pipeline.py`, which queries `<domain>_<name>.<fromMart>` from DuckDB and loads it via `dlt` (`filesystem` / `duckdb` locally, or `DPF_EXPORT_DESTINATION` / `target.destination` when `DPF_ENV != "local"`).
+   - Adds `dlt` / `duckdb` dependencies and emits managed `export/pipeline.py`, which queries `<domain>_<name>.<fromMart>` from DuckDB (or Postgres/MotherDuck in prod) and loads it via `dlt` (`filesystem` / `duckdb` locally, or `DPF_EXPORT_DESTINATION` / `target.destination` when `DPF_ENV != "local"`).
+4. **`StreamlitBiProvider` (`streamlit`)**:
+   - Adds `streamlit` / `duckdb` dependencies, reads `product_ir.consumed_marts` + `product_ir.exposed_marts`, and emits managed `bi/dpf_marts.py` (`MARTS` metadata registry + `load_mart()`) alongside scaffolded `bi/app.py`.
 
-> **Ejected products (`managed: false`)**: Pass 1 skips running `ProductCapabilityProvider`s, so no managed product files are emitted for that product. Its `ProductIR` is still included in `WorkspaceIR` so Pass 2 keeps it in the root `uv` workspace member list (and `CODEOWNERS` if an owner is present), while `GitHubActionsWorkspaceProvider` skips generating a per-product workflow for it.
+> **Ejected products (`managed: false`)**: Pass 1 skips running `ProductCapabilityProvider`s, so no managed product files are emitted for that product. Its `ProductIR` (plus declared mart metadata for downstream `consumes`) is still included in `WorkspaceIR` so Pass 2 keeps it in the root `uv` workspace member list (and `CODEOWNERS` / `catalog`), while `GitHubActionsWorkspaceProvider` and `DagsterWorkspaceProvider` skip generating orchestration artifacts for it.
 
 ### Pass 2: Horizontal Workspace Providers
 
 `WorkspaceIR(platform, products)` aggregates all `ProductIR`s and passes them to each `WorkspaceCapabilityProvider`:
 
-- **`CoreWorkspaceProvider`**: Aggregates `product.package_name` (`dpf-<domain>-<name>`) and deduplicated `product.dependencies` across all products into the root `pyproject.toml` (`[tool.uv.workspace] members = ["products/*/*"]`, `[tool.uv.sources]`), emits `pyproject.toml` for each managed product (adding `[project.optional-dependencies] prod` for `sqlmesh[<prod_engine>]` when transformation is enabled and `prod_engine != "motherduck"`), and emits `.gitignore`.
+- **`CoreWorkspaceProvider`**: Aggregates `product.package_name` (`dpf-<domain>-<name>`) and deduplicated `product.dependencies` across all products into the root `pyproject.toml` (`[tool.uv.workspace] members = ["products/*/*"]`, `[tool.uv.sources]`), emits `pyproject.toml` for each managed product (adding `[project.optional-dependencies] prod` tailored to `prod_engine`), and emits `.gitignore`.
 - **`GitHubActionsWorkspaceProvider`**: Emits `.github/workflows/dpf-check.yml` and one `.github/workflows/product-<domain>-<name>.yml` per managed product.
 - **`CodeownersWorkspaceProvider`**: Emits `.github/CODEOWNERS` mapping `/products/<domain>/<name>/` to `metadata.owner` when `policies.generateCodeowners` is enabled.
+- **`DagsterWorkspaceProvider`**: Emits `orchestration/dagster_definitions.py` with `@asset` dependencies wired from `consumes` and schedules from `ingestion.schedule` when `policies.generateDagster` is enabled.
+- **`CatalogWorkspaceProvider`**: Emits `catalog/catalog.yaml` and `catalog/CATALOG.md` (with a Mermaid lineage graph) when `policies.generateCatalog` is enabled.
 
 ---
 
@@ -207,9 +235,10 @@ For each discovered `LoadedProduct`, `resolve_workspace()` loads optional `schem
 | Entry-Point Group | Pass | Protocol | Built-in Plugins |
 | :--- | :--- | :--- | :--- |
 | `dpf.providers.ingestion` | Pass 1 | `ProductCapabilityProvider` | `dlt` (`DltIngestionProvider`) |
-| `dpf.providers.transformation` | Pass 1 | `ProductCapabilityProvider` | `sqlmesh` (`SqlmeshTransformationProvider`) |
+| `dpf.providers.transformation` | Pass 1 | `ProductCapabilityProvider` | `sqlmesh` (`SqlmeshTransformationProvider`), `dbt` (`DbtTransformationProvider`) |
 | `dpf.providers.export` | Pass 1 | `ProductCapabilityProvider` | `dlt` (`DltExportProvider`) |
-| `dpf.workspace.providers` | Pass 2 | `WorkspaceCapabilityProvider` | `core_workspace`, `github_actions`, `codeowners` |
+| `dpf.providers.bi` | Pass 1 | `ProductCapabilityProvider` | `streamlit` (`StreamlitBiProvider`) |
+| `dpf.workspace.providers` | Pass 2 | `WorkspaceCapabilityProvider` | `core_workspace`, `github_actions`, `codeowners`, `dagster`, `catalog` |
 
 Providers are indexed by `provider.name` within each group:
 - Registering an entry point with a **new `name`** adds an additional capability or horizontal workspace provider (which can then be allow-listed in `platform.yaml` for Pass 1, or automatically executed in Pass 2).
@@ -221,7 +250,7 @@ Registered providers and their source (`builtin` vs. `entry_point:<dist>`) can b
 
 ## 6. File Ownership, Synthesis, Drift Detection & Pruning
 
-Every `FileSpec` emitted during synthesis specifies a `FileOwnership` (`src/dpf/ir.py`):
+Every `FileSpec` emitted during synthesis specifies a `FileOwnership` (`src/dpf/ir.py`) — see [workflows.md](workflows.md#file-ownership-model-managed-vs-scaffold-vs-user-authored) for the full per-file ownership table:
 
 | Ownership | Creation (`dpf sync`) | Subsequent `dpf sync` | Checked by `dpf check` |
 | :--- | :--- | :--- | :--- |
@@ -259,9 +288,10 @@ Before synthesis or drift checking, `validate_workspace()` (`src/dpf/policy.py`)
 
 - **Uniqueness:** Rejects duplicate `<domain>/<name>` product IDs.
 - **Metadata policies:** Enforces `policies.requireOwner` and `policies.requireDomainTag`.
-- **Provider allow-lists:** Ensures `ingestion.provider`, `transformation.provider`, and `export.provider` appear in `platform.providers.<capability>.allowed`.
+- **Provider allow-lists:** Ensures `ingestion.provider`, `transformation.provider`, `export.provider`, and `bi.provider` appear in `platform.providers.<capability>.allowed`.
 - **Transformation contracts:** When `policies.requireMartContracts` is enabled, requires at least one mart and requires every mart contract to declare `uniqueKey` or `notNull`.
-- **Export contract wiring:** Verifies every `export.targets[].fromMart` exists in `capabilities.transformation.marts` (when transformation is configured) and checks `target.destination` against `policies.allowedExportDestinations` if configured.
+- **Export & BI wiring:** Verifies every `export.targets[].fromMart` exists in `capabilities.transformation.marts` (when transformation is configured), checks `target.destination` against `policies.allowedExportDestinations` if configured, and requires `capabilities.bi` products to declare `consumes` or local `transformation.marts`.
+- **Cross-product `consumes` integrity:** Verifies consumed products and marts exist, rejects self-consumption, and detects circular `consumes` dependency graphs.
 
 ---
 
@@ -309,7 +339,7 @@ sequenceDiagram
 
 1. Collects changed file paths via `git diff --name-only <base_ref>...HEAD` (default `origin/main`, falling back to `git diff --name-only HEAD`) or explicit `--changed-file` flags.
 2. If any global trigger file changed (`platform.yaml`, `pyproject.toml`, `uv.lock`), **all** discovered products are marked affected.
-3. Otherwise, any product whose directory prefix (`products/<domain>/<name>/`) matches a changed file is included in the sorted output list.
+3. Otherwise, any product whose directory prefix (`products/<domain>/<name>/`) matches a changed file is marked affected, and impact propagates transitively downstream across `consumes` edges.
 
 The synthesized `.github/workflows/dpf-check.yml` workflow ties governance and testing together in two jobs:
 - **`check`**: Runs `uv sync --frozen`, `uv run dpf check`, `uv run dpf affected --json` (exporting the matrix JSON), `uv run ruff check .`, and `uv run pytest -v` (if `tests/` exists).
