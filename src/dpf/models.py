@@ -86,6 +86,9 @@ class PlatformProviders(_StrictModel):
     bi: ProviderPolicy = Field(
         default_factory=lambda: ProviderPolicy(allowed=["streamlit"], default="streamlit")
     )
+    api: ProviderPolicy = Field(
+        default_factory=lambda: ProviderPolicy(allowed=["fastapi"], default="fastapi")
+    )
 
 
 class PlatformPolicies(_StrictModel):
@@ -169,11 +172,18 @@ class BiCapability(_StrictModel):
     port: int = Field(default=8501, ge=1, le=65535)
 
 
+class ApiCapability(_StrictModel):
+    provider: str = "fastapi"
+    title: str | None = None
+    port: int = Field(default=8000, ge=1, le=65535)
+
+
 class ProductCapabilities(_StrictModel):
     ingestion: IngestionCapability | None = None
     transformation: TransformationCapability | None = None
     export: ExportCapability | None = None
     bi: BiCapability | None = None
+    api: ApiCapability | None = None
 
 
 class DataProduct(_StrictModel):
@@ -198,7 +208,7 @@ class DataProduct(_StrictModel):
     @field_validator("capabilities")
     @classmethod
     def _require_at_least_one_capability(cls, value: ProductCapabilities) -> ProductCapabilities:
-        if not any([value.ingestion, value.transformation, value.export, value.bi]):
+        if not any([value.ingestion, value.transformation, value.export, value.bi, value.api]):
             raise ValueError("DataProduct must declare at least one capability")
         return value
 

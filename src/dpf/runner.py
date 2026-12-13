@@ -130,6 +130,8 @@ def required_packages_for_product(product: LoadedProduct) -> tuple[str, ...]:
         _append_unique(packages, _TRANSFORM_PACKAGES.get(caps.transformation.provider, ()))
     if caps.bi and caps.bi.provider == "streamlit":
         _append_unique(packages, ("streamlit",))
+    if caps.api and caps.api.provider == "fastapi":
+        _append_unique(packages, ("fastapi", "uvicorn"))
     _append_unique(packages, ("duckdb",))
     return tuple(packages)
 

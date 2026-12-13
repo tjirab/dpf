@@ -247,7 +247,7 @@ def render_workspace_info(console: Console, info: dict[str, Any]) -> None:
     ws_table.add_row("Python default", ws["defaults"]["python"])
     ws_table.add_row("Package manager", ws["defaults"]["package_manager"])
     ws_table.add_row("dpfVersion", ws["defaults"]["dpf_version"] or "none")
-    for cap in ("ingestion", "transformation", "export", "bi"):
+    for cap in ("ingestion", "transformation", "export", "bi", "api"):
         cfg = ws["providers"][cap]
         ws_table.add_row(
             f"Provider ({cap})", f"{cfg['default']} (allowed: {', '.join(cfg['allowed'])})"
@@ -298,6 +298,8 @@ def render_product_info(console: Console, info: dict[str, Any]) -> None:
         )
     if caps["bi"]:
         cap_parts.append(f"bi:{caps['bi']['provider']} (port {caps['bi']['port']})")
+    if caps["api"]:
+        cap_parts.append(f"api:{caps['api']['provider']} (port {caps['api']['port']})")
 
     local_state = info["local_state"]
     duckdb_str = (
@@ -476,6 +478,8 @@ def build_status_rows(
             caps.append(f"export:{dp.capabilities.export.provider}")
         if dp.capabilities.bi:
             caps.append(f"bi:{dp.capabilities.bi.provider}")
+        if dp.capabilities.api:
+            caps.append(f"api:{dp.capabilities.api.provider}")
 
         product_prefix = f"{item.path.as_posix()}/"
         p_drift = sum(

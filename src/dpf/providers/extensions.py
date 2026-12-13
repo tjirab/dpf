@@ -47,6 +47,7 @@ class DagsterWorkspaceProvider:
                         ),
                         "has_export": caps.export is not None,
                         "has_bi": caps.bi is not None,
+                        "has_api": caps.api is not None,
                     }
                 )
             )
@@ -86,6 +87,7 @@ class CatalogWorkspaceProvider:
                     ("transformation", caps.transformation is not None),
                     ("export", caps.export is not None),
                     ("bi", caps.bi is not None),
+                    ("api", caps.api is not None),
                 )
                 if enabled
             ]

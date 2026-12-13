@@ -15,9 +15,10 @@ INGESTION_GROUP = "dpf.providers.ingestion"
 TRANSFORMATION_GROUP = "dpf.providers.transformation"
 EXPORT_GROUP = "dpf.providers.export"
 BI_GROUP = "dpf.providers.bi"
+API_GROUP = "dpf.providers.api"
 WORKSPACE_GROUP = "dpf.workspace.providers"
 
-PRODUCT_GROUPS = (INGESTION_GROUP, TRANSFORMATION_GROUP, EXPORT_GROUP, BI_GROUP)
+PRODUCT_GROUPS = (INGESTION_GROUP, TRANSFORMATION_GROUP, EXPORT_GROUP, BI_GROUP, API_GROUP)
 
 _BUILTIN_PRODUCT_SPECS: dict[str, tuple[tuple[str, str, str], ...]] = {
     INGESTION_GROUP: (("dlt", "dpf.providers.dlt", "DltIngestionProvider"),),
@@ -27,6 +28,7 @@ _BUILTIN_PRODUCT_SPECS: dict[str, tuple[tuple[str, str, str], ...]] = {
     ),
     EXPORT_GROUP: (("dlt", "dpf.providers.dlt", "DltExportProvider"),),
     BI_GROUP: (("streamlit", "dpf.providers.bi", "StreamlitBiProvider"),),
+    API_GROUP: (("fastapi", "dpf.providers.api", "FastApiProvider"),),
 }
 
 _BUILTIN_WORKSPACE_SPECS: tuple[tuple[str, str, str], ...] = (

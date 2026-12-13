@@ -1,0 +1,43 @@
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Query
+
+PRODUCT_ROOT = Path(__file__).resolve().parent.parent
+if str(PRODUCT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PRODUCT_ROOT))
+
+from api.dpf_marts import MARTS, load_mart  # noqa: E402
+
+app = FastAPI(title="{{ app_title }}")
+
+
+@app.get("/health")
+def health() -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "product": "{{ qualified_id }}",
+        "marts": list(MARTS.keys()),
+    }
+
+
+@app.get("/marts")
+def list_marts() -> dict[str, Any]:
+    return {"marts": MARTS}
+
+
+@app.get("/marts/{mart_id}")
+def get_mart(mart_id: str, limit: int = Query(default=100, ge=1, le=10000)) -> dict[str, Any]:
+    if mart_id not in MARTS:
+        raise HTTPException(status_code=404, detail=f"Unknown mart '{mart_id}'")
+    cols, rows = load_mart(mart_id, limit=limit)
+    records = [dict(zip(cols, row, strict=True)) for row in rows]
+    return {
+        "mart": mart_id,
+        "columns": cols,
+        "count": len(records),
+        "rows": records,
+    }

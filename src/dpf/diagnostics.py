@@ -210,6 +210,10 @@ def collect_workspace_info(root: Path) -> dict[str, Any]:
                 "default": platform.providers.bi.default,
                 "allowed": list(platform.providers.bi.allowed),
             },
+            "api": {
+                "default": platform.providers.api.default,
+                "allowed": list(platform.providers.api.allowed),
+            },
         },
         "policies": {
             "require_owner": platform.policies.require_owner,
@@ -249,6 +253,7 @@ def _build_product_info(
         "transformation": None,
         "export": None,
         "bi": None,
+        "api": None,
     }
     if caps.ingestion is not None:
         cap_summary["ingestion"] = {
@@ -291,6 +296,12 @@ def _build_product_info(
             "provider": caps.bi.provider,
             "title": caps.bi.title,
             "port": caps.bi.port,
+        }
+    if caps.api is not None:
+        cap_summary["api"] = {
+            "provider": caps.api.provider,
+            "title": caps.api.title,
+            "port": caps.api.port,
         }
 
     product_dir = root / target.path

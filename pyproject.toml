@@ -28,6 +28,9 @@ dlt = "dpf.providers.dlt:DltExportProvider"
 [project.entry-points."dpf.providers.bi"]
 streamlit = "dpf.providers.bi:StreamlitBiProvider"
 
+[project.entry-points."dpf.providers.api"]
+fastapi = "dpf.providers.api:FastApiProvider"
+
 [project.entry-points."dpf.workspace.providers"]
 core_workspace = "dpf.providers.workspace:CoreWorkspaceProvider"
 github_actions = "dpf.providers.workspace:GitHubActionsWorkspaceProvider"

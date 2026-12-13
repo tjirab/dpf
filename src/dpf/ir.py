@@ -60,6 +60,46 @@ def mart_contract_columns(contract: MartContract) -> dict[str, str]:
     return cols
 
 
+def collect_serving_marts(product_ir: ProductIR) -> list[ExposedMart]:
+    """Return deduplicated consumed + locally exposed marts for serving capabilities."""
+    marts: list[ExposedMart] = []
+    seen: set[tuple[str, str]] = set()
+    for mart in [*product_ir.consumed_marts, *product_ir.exposed_marts]:
+        key = (mart.schema_name, mart.name)
+        if key not in seen:
+            seen.add(key)
+            marts.append(mart)
+    return marts
+
+
+def build_mart_registry_entries(
+    marts: list[ExposedMart],
+    base: Path,
+) -> list[tuple[str, str]]:
+    """Build `(mart_id, repr(metadata))` pairs for BI/API generated mart registries."""
+    return [
+        (
+            f"{mart.schema_name}.{mart.name}",
+            repr(
+                {
+                    "id": f"{mart.schema_name}.{mart.name}",
+                    "schema": mart.schema_name,
+                    "name": mart.name,
+                    "columns": list(mart.columns.keys()),
+                    "unique_key": mart.unique_key,
+                    "not_null": mart.not_null,
+                    "local_duckdb": (
+                        f"{mart.product_path}/local_data/warehouse.duckdb"
+                        if mart.product_path
+                        else f"{base.as_posix()}/local_data/warehouse.duckdb"
+                    ),
+                }
+            ),
+        )
+        for mart in marts
+    ]
+
+
 @dataclass
 class ProductIR:
     """Pass 1 intermediate representation for a single data product."""
