@@ -1028,6 +1028,111 @@ def affected(
 
 
 @main.command()
+@click.argument("product", required=False)
+@click.option("--path", "root_dir", type=click.Path(path_type=Path), default=Path("."))
+@with_output_options
+def lineage(product: str | None, root_dir: Path, output_format: OutputFormat) -> None:
+    """Inspect workspace or single-product upstream/downstream lineage."""
+    import yaml
+
+    from dpf.explorer import build_lineage_view
+
+    root = root_dir.resolve()
+    try:
+        view = build_lineage_view(root, product_id=product)
+    except (FileNotFoundError, ValueError, yaml.YAMLError) as exc:
+        if output_format == "json":
+            emit_json({"ok": False, "error": str(exc)})
+            raise SystemExit(EXIT_RUNTIME_ERROR) from exc
+        if output_format == "txt":
+            emit_txt([["ERROR", str(exc)]])
+            raise SystemExit(EXIT_RUNTIME_ERROR) from exc
+        raise click.ClickException(str(exc)) from exc
+
+    if output_format == "json":
+        emit_json(view)
+        return
+
+    if output_format == "txt":
+        if product is None:
+            rows = [
+                [
+                    "PRODUCT",
+                    p["id"],
+                    ",".join(p["capabilities"]),
+                    ",".join(p["consumes"]) or "-",
+                ]
+                for p in view["products"]
+            ]
+            rows.extend([["EDGE", e["from"], e["to"], e["mart"]] for e in view["edges"]])
+            emit_txt(rows)
+            return
+        rows = [
+            ["UPSTREAM", e["from"], e["to"], e["mart"]] for e in view["upstream_edges"]
+        ]
+        rows.extend(
+            [["DOWNSTREAM", e["from"], e["to"], e["mart"]] for e in view["downstream_edges"]]
+        )
+        emit_txt(rows)
+        return
+
+    from dpf.ux import render_lineage_tree
+
+    render_lineage_tree(_get_console(), view)
+
+
+@main.command()
+@click.option("--path", "root_dir", type=click.Path(path_type=Path), default=Path("."))
+@click.option("--out", "out_path", type=click.Path(path_type=Path), default=None)
+@click.option(
+    "--open/--no-open",
+    "open_browser",
+    default=False,
+    show_default=True,
+    help="Open the generated HTML explorer in the default web browser.",
+)
+@click.option(
+    "--serve",
+    is_flag=True,
+    help="Serve the explorer directory over localhost HTTP.",
+)
+@click.option("--port", default=8765, show_default=True, type=int)
+def explore(
+    root_dir: Path,
+    out_path: Path | None,
+    open_browser: bool,
+    serve: bool,
+    port: int,
+) -> None:
+    """Generate and optionally open/serve the interactive HTML catalog explorer."""
+    import webbrowser
+
+    import yaml
+
+    from dpf.explorer import generate_explorer_html, serve_explorer_directory
+
+    root = root_dir.resolve()
+    resolved_out = out_path.resolve() if out_path is not None else None
+    try:
+        html_path = generate_explorer_html(root, out_path=resolved_out)
+    except (FileNotFoundError, ValueError, yaml.YAMLError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    out = _get_console()
+    out.print(f"Generated explorer: [cyan]{html_path}[/cyan] ({html_path.as_uri()})")
+    if open_browser:
+        webbrowser.open(html_path.as_uri())
+    if serve:
+        serve_explorer_directory(
+            html_path.parent,
+            port=port,
+            on_ready=lambda url: out.print(
+                f"Serving explorer at [cyan]{url}/{html_path.name}[/cyan] (Ctrl-C to stop)"
+            ),
+        )
+
+
+@main.command()
 @with_output_options
 def plugins(output_format: OutputFormat) -> None:
     """List registered product and horizontal workspace provider plugins."""

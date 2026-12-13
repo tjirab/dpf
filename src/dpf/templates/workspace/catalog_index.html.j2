@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DPF Explorer — {{ platform_name }}</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-alt: #f1f5f9;
+      --border: #cbd5e1;
+      --text: #0f172a;
+      --muted: #64748b;
+      --accent: #2563eb;
+      --accent-soft: #dbeafe;
+      --up: #0d9488;
+      --down: #d97706;
+      --badge: #e2e8f0;
+    }
+    [data-theme="dark"] {
+      --bg: #0b1120;
+      --surface: #111827;
+      --surface-alt: #1e293b;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #60a5fa;
+      --accent-soft: #1e3a8a;
+      --up: #2dd4bf;
+      --down: #fbbf24;
+      --badge: #1e293b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 18px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand { font-weight: 700; font-size: 16px; display: flex; align-items: center; gap: 8px; }
+    .pill {
+      font-size: 12px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--badge);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; align-items: center; }
+    input, select, button {
+      font: inherit;
+      font-size: 13px;
+      padding: 6px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+    }
+    button { cursor: pointer; }
+    button:hover { border-color: var(--accent); }
+    main { flex: 1; display: grid; grid-template-columns: 1fr 380px; min-height: 0; }
+    .canvas-wrap { position: relative; overflow: auto; padding: 20px; }
+    svg { display: block; min-width: 100%; min-height: 100%; }
+    .node { cursor: pointer; transition: opacity 0.15s ease; }
+    .node.dimmed { opacity: 0.25; }
+    .node rect.card {
+      fill: var(--surface);
+      stroke: var(--border);
+      stroke-width: 1.5;
+      rx: 10;
+    }
+    .node.selected rect.card { stroke: var(--accent); stroke-width: 2.5; }
+    .node.upstream rect.card { stroke: var(--up); stroke-width: 2; }
+    .node.downstream rect.card { stroke: var(--down); stroke-width: 2; }
+    .edge { fill: none; stroke: var(--muted); stroke-width: 1.6; transition: opacity 0.15s ease; }
+    .edge.dimmed { opacity: 0.15; }
+    .edge.upstream { stroke: var(--up); stroke-width: 2.4; }
+    .edge.downstream { stroke: var(--down); stroke-width: 2.4; }
+    .edge-label { font-size: 11px; fill: var(--muted); }
+    aside {
+      border-left: 1px solid var(--border);
+      background: var(--surface);
+      overflow-y: auto;
+      padding: 16px 18px;
+    }
+    h2 { margin: 0 0 6px; font-size: 17px; }
+    h3 { margin: 16px 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+    .kv { font-size: 13px; margin: 4px 0; }
+    .kv strong { color: var(--muted); font-weight: 600; }
+    .tag {
+      display: inline-block;
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 5px;
+      background: var(--badge);
+      margin: 2px 4px 2px 0;
+    }
+    .box {
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      border-radius: 8px;
+      padding: 8px 10px;
+      margin-bottom: 8px;
+      font-size: 12px;
+    }
+    .link-btn {
+      display: inline-block;
+      margin: 2px 4px 2px 0;
+      padding: 3px 8px;
+      font-size: 12px;
+      background: var(--accent-soft);
+      border: 1px solid var(--accent);
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    @media (max-width: 900px) {
+      main { grid-template-columns: 1fr; grid-template-rows: 1fr 320px; }
+      aside { border-left: none; border-top: 1px solid var(--border); }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>Data Product Explorer</span>
+      <span class="pill">{{ platform_name }}</span>
+      <span class="pill">prodEngine: {{ prod_engine }}</span>
+      <span class="pill" id="stats-pill"></span>
+    </div>
+    <div class="controls">
+      <input id="search-input" type="search" placeholder="Search product, owner, tag, mart..." />
+      <select id="domain-filter"><option value="">All domains</option></select>
+      <select id="cap-filter"><option value="">All capabilities</option></select>
+      <select id="mode-filter">
+        <option value="">All modes</option>
+        <option value="managed">Managed</option>
+        <option value="ejected">Ejected</option>
+      </select>
+      <button id="reset-btn" type="button">Reset</button>
+      <button id="theme-btn" type="button">Toggle Theme</button>
+    </div>
+  </header>
+  <main>
+    <div class="canvas-wrap">
+      <svg id="dag-svg" xmlns="http://www.w3.org/2000/svg"></svg>
+    </div>
+    <aside id="details-panel"></aside>
+  </main>
+  <script type="application/json" id="dpf-catalog-data">{{ catalog_json }}</script>
+  <script>
+    (function () {
+      const DATA = JSON.parse(document.getElementById("dpf-catalog-data").textContent);
+      const products = DATA.products || [];
+      const edges = DATA.lineage || [];
+      const byId = Object.fromEntries(products.map((p) => [p.id, p]));
+
+      const DOMAIN_COLORS = [
+        "#2563eb", "#0d9488", "#9333ea", "#ea580c", "#16a34a", "#db2777", "#0284c7"
+      ];
+      const domains = [...new Set(products.map((p) => p.domain))].sort();
+      const caps = [...new Set(products.flatMap((p) => p.capabilities))].sort();
+
+      const domainColor = (d) => DOMAIN_COLORS[Math.max(0, domains.indexOf(d)) % DOMAIN_COLORS.length];
+      const domainSel = document.getElementById("domain-filter");
+      const capSel = document.getElementById("cap-filter");
+      const modeSel = document.getElementById("mode-filter");
+      const searchEl = document.getElementById("search-input");
+      const statsPill = document.getElementById("stats-pill");
+      const svg = document.getElementById("dag-svg");
+      const details = document.getElementById("details-panel");
+
+      domains.forEach((d) => {
+        const opt = document.createElement("option");
+        opt.value = d;
+        opt.textContent = d;
+        domainSel.appendChild(opt);
+      });
+      caps.forEach((c) => {
+        const opt = document.createElement("option");
+        opt.value = c;
+        opt.textContent = c;
+        capSel.appendChild(opt);
+      });
+
+      let selectedId = products.length ? products[0].id : null;
+
+      function computeLayers(list, linkEdges) {
+        const ids = new Set(list.map((p) => p.id));
+        const layer = Object.fromEntries(list.map((p) => [p.id, 0]));
+        for (let iter = 0; iter < list.length; iter++) {
+          let changed = false;
+          for (const e of linkEdges) {
+            if (ids.has(e.from) && ids.has(e.to) && layer[e.to] <= layer[e.from]) {
+              layer[e.to] = layer[e.from] + 1;
+              changed = true;
+            }
+          }
+          if (!changed) break;
+        }
+        return layer;
+      }
+
+      function reachable(startId, dir) {
+        const nodes = new Set();
+        const relEdges = new Set();
+        if (!startId) return { nodes, relEdges };
+        const queue = [startId];
+        const seen = new Set([startId]);
+        while (queue.length) {
+          const cur = queue.shift();
+          edges.forEach((e, idx) => {
+            const match = dir === "up" ? e.to === cur : e.from === cur;
+            const next = dir === "up" ? e.from : e.to;
+            if (match) {
+              relEdges.add(idx);
+              if (!seen.has(next)) {
+                seen.add(next);
+                nodes.add(next);
+                queue.push(next);
+              }
+            }
+          });
+        }
+        return { nodes, relEdges };
+      }
+
+      function filteredProducts() {
+        const q = searchEl.value.trim().toLowerCase();
+        const dom = domainSel.value;
+        const cap = capSel.value;
+        const mode = modeSel.value;
+        return products.filter((p) => {
+          if (dom && p.domain !== dom) return false;
+          if (cap && !p.capabilities.includes(cap)) return false;
+          if (mode === "managed" && !p.managed) return false;
+          if (mode === "ejected" && p.managed) return false;
+          if (q) {
+            const hay = [
+              p.id, p.owner, ...(p.tags || []),
+              ...(p.marts || []).map((m) => m.name),
+              ...(p.datasets || []).flatMap((d) => d.tables || [])
+            ].join(" ").toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function renderDetails(id, upSet, downSet) {
+        const p = byId[id];
+        if (!p) {
+          details.innerHTML = "<p>No data product matches the current filter.</p>";
+          return;
+        }
+        const martsHtml = (p.marts || []).length
+          ? p.marts.map((m) => `<div class="box"><strong>${escapeHtml(m.schema)}.${escapeHtml(m.name)}</strong><br/>uniqueKey: ${escapeHtml((m.unique_key || []).join(", ") || "-")}<br/>notNull: ${escapeHtml((m.not_null || []).join(", ") || "-")}</div>`).join("")
+          : "<div class='kv'>None</div>";
+        const dsHtml = (p.datasets || []).length
+          ? p.datasets.map((d) => {
+              const tbls = (d.tables || []).map((t) => {
+                const cols = Object.entries((d.columns || {})[t] || {}).map(([c, dt]) => `${c}: ${dt}`).join(", ");
+                return `<div><strong>${escapeHtml(d.schema)}.${escapeHtml(t)}</strong>${cols ? ` (${escapeHtml(cols)})` : ""}</div>`;
+              }).join("");
+              return `<div class="box">${tbls}</div>`;
+            }).join("")
+          : "<div class='kv'>None</div>";
+        const expHtml = (p.export_targets || []).length
+          ? p.export_targets.map((t) => `<div class="box"><strong>${escapeHtml(t.name)}</strong>: ${escapeHtml(t.from_mart)} &rarr; ${escapeHtml(t.destination)} (${escapeHtml(t.format)})</div>`).join("")
+          : "<div class='kv'>None</div>";
+        const upLinks = [...upSet].sort().map((uid) => `<button class="link-btn" data-jump="${escapeHtml(uid)}">${escapeHtml(uid)}</button>`).join("") || "<span class='kv'>None</span>";
+        const downLinks = [...downSet].sort().map((did) => `<button class="link-btn" data-jump="${escapeHtml(did)}">${escapeHtml(did)}</button>`).join("") || "<span class='kv'>None</span>";
+
+        details.innerHTML = `
+          <h2>${escapeHtml(p.id)}</h2>
+          <div>${p.capabilities.map((c) => `<span class="tag">${escapeHtml(c)}</span>`).join("")}</div>
+          <div class="kv"><strong>Owner:</strong> ${escapeHtml(p.owner || "-")}</div>
+          <div class="kv"><strong>Path:</strong> ${escapeHtml(p.path)}</div>
+          <div class="kv"><strong>Mode:</strong> ${p.managed ? "managed" : "ejected"}</div>
+          <div class="kv"><strong>Tags:</strong> ${escapeHtml((p.tags || []).join(", ") || "-")}</div>
+          ${p.bi_port ? `<div class="kv"><strong>BI port:</strong> ${p.bi_port}</div>` : ""}
+          ${p.api_port ? `<div class="kv"><strong>API port:</strong> ${p.api_port}</div>` : ""}
+          <h3>Upstream Producers</h3>
+          <div>${upLinks}</div>
+          <h3>Downstream Blast Radius</h3>
+          <div>${downLinks}</div>
+          <h3>Exposed Marts</h3>
+          ${martsHtml}
+          <h3>Raw Datasets</h3>
+          ${dsHtml}
+          <h3>Export Targets</h3>
+          ${expHtml}
+        `;
+        details.querySelectorAll("[data-jump]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            selectedId = btn.getAttribute("data-jump");
+            render();
+          });
+        });
+      }
+
+      function render() {
+        const list = filteredProducts();
+        if (selectedId && !list.some((p) => p.id === selectedId)) {
+          selectedId = list.length ? list[0].id : null;
+        }
+        statsPill.textContent = `${list.length}/${products.length} products · ${edges.length} edges`;
+
+        const visibleIds = new Set(list.map((p) => p.id));
+        const visibleEdges = edges.filter((e) => visibleIds.has(e.from) && visibleIds.has(e.to));
+        const layers = computeLayers(list, visibleEdges);
+        const byLayer = {};
+        list.forEach((p) => {
+          const l = layers[p.id] || 0;
+          (byLayer[l] = byLayer[l] || []).push(p);
+        });
+
+        const CARD_W = 220, CARD_H = 88, GAP_X = 95, GAP_Y = 28, PAD = 32;
+        const pos = {};
+        const maxLayer = Math.max(0, ...Object.keys(byLayer).map(Number));
+        let maxRows = 1;
+        for (let l = 0; l <= maxLayer; l++) {
+          const col = byLayer[l] || [];
+          maxRows = Math.max(maxRows, col.length);
+          col.forEach((p, idx) => {
+            pos[p.id] = { x: PAD + l * (CARD_W + GAP_X), y: PAD + idx * (CARD_H + GAP_Y) };
+          });
+        }
+
+        const svgW = Math.max(680, PAD * 2 + (maxLayer + 1) * CARD_W + maxLayer * GAP_X);
+        const svgH = Math.max(360, PAD * 2 + maxRows * CARD_H + Math.max(0, maxRows - 1) * GAP_Y);
+        svg.setAttribute("viewBox", `0 0 ${svgW} ${svgH}`);
+        svg.setAttribute("width", String(svgW));
+        svg.setAttribute("height", String(svgH));
+
+        const up = reachable(selectedId, "up");
+        const down = reachable(selectedId, "down");
+        const activeNodes = new Set([selectedId, ...up.nodes, ...down.nodes]);
+
+        let html = `<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor"/></marker></defs>`;
+
+        edges.forEach((e, idx) => {
+          if (!pos[e.from] || !pos[e.to]) return;
+          const a = pos[e.from];
+          const b = pos[e.to];
+          const x1 = a.x + CARD_W, y1 = a.y + CARD_H / 2;
+          const x2 = b.x, y2 = b.y + CARD_H / 2;
+          const dx = Math.max(40, (x2 - x1) * 0.5);
+          let cls = "edge";
+          if (selectedId) {
+            if (up.relEdges.has(idx)) cls += " upstream";
+            else if (down.relEdges.has(idx)) cls += " downstream";
+            else cls += " dimmed";
+          }
+          html += `<path class="${cls}" d="M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}" marker-end="url(#arrow)"/>`;
+          html += `<text class="edge-label" x="${(x1 + x2) / 2}" y="${(y1 + y2) / 2 - 6}" text-anchor="middle">${escapeHtml(e.mart)}</text>`;
+        });
+
+        list.forEach((p) => {
+          const pt = pos[p.id];
+          let cls = "node";
+          if (p.id === selectedId) cls += " selected";
+          else if (up.nodes.has(p.id)) cls += " upstream";
+          else if (down.nodes.has(p.id)) cls += " downstream";
+          else if (selectedId && !activeNodes.has(p.id)) cls += " dimmed";
+
+          const color = domainColor(p.domain);
+          const capsText = p.capabilities.join(" · ") || "none";
+          html += `
+            <g class="${cls}" data-id="${escapeHtml(p.id)}" transform="translate(${pt.x}, ${pt.y})">
+              <rect class="card" width="${CARD_W}" height="${CARD_H}" />
+              <rect x="0" y="0" width="6" height="${CARD_H}" rx="3" fill="${color}" />
+              <text x="16" y="25" font-size="13" font-weight="700" fill="currentColor">${escapeHtml(p.id)}</text>
+              <text x="16" y="45" font-size="11" fill="#64748b">${escapeHtml(capsText)}</text>
+              <text x="16" y="66" font-size="11" fill="#64748b">${escapeHtml(p.owner || "-")} · ${p.managed ? "managed" : "ejected"}</text>
+            </g>
+          `;
+        });
+
+        svg.innerHTML = html;
+        svg.querySelectorAll(".node").forEach((el) => {
+          el.addEventListener("click", () => {
+            selectedId = el.getAttribute("data-id");
+            render();
+          });
+        });
+
+        renderDetails(selectedId, up.nodes, down.nodes);
+      }
+
+      [searchEl, domainSel, capSel, modeSel].forEach((el) => el.addEventListener("input", render));
+      document.getElementById("reset-btn").addEventListener("click", () => {
+        searchEl.value = "";
+        domainSel.value = "";
+        capSel.value = "";
+        modeSel.value = "";
+        selectedId = products.length ? products[0].id : null;
+        render();
+      });
+      document.getElementById("theme-btn").addEventListener("click", () => {
+        const root = document.documentElement;
+        root.setAttribute("data-theme", root.getAttribute("data-theme") === "dark" ? "light" : "dark");
+      });
+
+      render();
+    })();
+  </script>
+</body>
+</html>

@@ -74,61 +74,11 @@ class CatalogWorkspaceProvider:
         if not workspace_ir.platform.policies.generate_catalog:
             return []
 
-        products_payload: list[dict[str, object]] = []
-        lineage_edges: list[dict[str, str]] = []
+        from dpf.explorer import build_catalog_payload, render_catalog_html_from_payload
 
-        for product in workspace_ir.products:
-            dp = product.manifest
-            caps = dp.capabilities
-            cap_names = [
-                name
-                for name, enabled in (
-                    ("ingestion", caps.ingestion is not None),
-                    ("transformation", caps.transformation is not None),
-                    ("export", caps.export is not None),
-                    ("bi", caps.bi is not None),
-                    ("api", caps.api is not None),
-                )
-                if enabled
-            ]
-            marts = [
-                {
-                    "schema": m.schema_name,
-                    "name": m.name,
-                    "unique_key": m.unique_key,
-                    "not_null": m.not_null,
-                }
-                for m in product.exposed_marts
-            ]
-            products_payload.append(
-                {
-                    "id": dp.qualified_id,
-                    "owner": dp.metadata.owner,
-                    "tags": list(dp.metadata.tags),
-                    "managed": dp.managed,
-                    "capabilities": cap_names,
-                    "consumes": list(dp.consumes),
-                    "marts": marts,
-                }
-            )
-            for ref in dp.consumes:
-                upstream_id, mart_name = parse_consume_ref(ref)
-                lineage_edges.append(
-                    {
-                        "from": upstream_id,
-                        "to": dp.qualified_id,
-                        "mart": mart_name,
-                    }
-                )
-
-        catalog_doc = {
-            "platform": {
-                "name": workspace_ir.platform.metadata.name,
-                "prod_engine": workspace_ir.platform.defaults.prod_engine,
-            },
-            "products": products_payload,
-            "lineage": lineage_edges,
-        }
+        catalog_doc = build_catalog_payload(workspace_ir)
+        products_payload = catalog_doc["products"]
+        lineage_edges = catalog_doc["lineage"]
         catalog_md = render_template(
             "workspace/catalog.md.j2",
             platform_name=workspace_ir.platform.metadata.name,
@@ -136,6 +86,7 @@ class CatalogWorkspaceProvider:
             products=products_payload,
             lineage=lineage_edges,
         )
+        catalog_html = render_catalog_html_from_payload(catalog_doc)
 
         return [
             FileSpec(
@@ -146,6 +97,11 @@ class CatalogWorkspaceProvider:
             FileSpec(
                 relative_path=Path("catalog/CATALOG.md"),
                 content=catalog_md,
+                ownership=FileOwnership.MANAGED,
+            ),
+            FileSpec(
+                relative_path=Path("catalog/index.html"),
+                content=catalog_html,
                 ownership=FileOwnership.MANAGED,
             ),
         ]
