@@ -1,0 +1,128 @@
+# Manifest Configuration
+
+All manifests use `apiVersion: dpf.dev/v1alpha1` and are validated with strict Pydantic v2 models (`extra="forbid"`, `populate_by_name=True` in [`dpf.models`](api/models.md)). Unknown keys fail validation immediately.
+
+---
+
+## `platform.yaml` (`PlatformConfig`)
+
+Located at the monorepo root and owned by the platform engineering team.
+
+```yaml
+apiVersion: dpf.dev/v1alpha1
+kind: PlatformConfig
+metadata:
+  name: acme-platform
+defaults:
+  python: "3.12"
+  packageManager: uv
+  localEngine: duckdb
+  prodEngine: snowflake
+  dpfVersion: null
+providers:
+  ingestion:
+    allowed: [dlt]
+    default: dlt
+  transformation:
+    allowed: [sqlmesh, dbt]
+    default: sqlmesh
+  export:
+    allowed: [dlt]
+    default: dlt
+  bi:
+    allowed: [streamlit]
+    default: streamlit
+  api:
+    allowed: [fastapi]
+    default: fastapi
+policies:
+  requireOwner: true
+  requireDomainTag: true
+  enforceManagedCheckInCI: true
+  requireMartContracts: true
+  generateCodeowners: true
+  generateDagster: false
+  generateCatalog: false
+  allowedExportDestinations: null
+```
+
+### Field Reference
+
+| Section | Field | Type / Values | Default | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `metadata` | `name` | `str` (non-empty) | — | Root `uv` workspace package name. |
+| `defaults` | `python` | `str` | `"3.12"` | Minimum Python version (`requires-python`) for workspace packages. |
+| `defaults` | `packageManager` | `"uv"` | `"uv"` | Workspace package manager. |
+| `defaults` | `localEngine` | `"duckdb"` | `"duckdb"` | Local development warehouse engine. |
+| `defaults` | `prodEngine` | `"snowflake" \| "bigquery" \| "postgres" \| "motherduck"` | `"snowflake"` | Production warehouse target compiled into `ingest`, `transform`, `export`, `bi`, and `api` templates. |
+| `defaults` | `dpfVersion` | `str \| null` | `null` | Optional PEP 508 specifier, version, VCS/file URL, or path added to root `[dependency-groups].dev`. When `null`, CI installs `dpf` via `uv tool install`. |
+| `providers` | `<capability>.allowed` | `list[str]` (min 1) | builtin provider | Allow-listed provider names for `ingestion`, `transformation`, `export`, `bi`, and `api`. |
+| `providers` | `<capability>.default` | `str` | builtin provider | Default provider used by `dpf add`. |
+| `policies` | `requireOwner` | `bool` | `true` | Require non-empty `metadata.owner` on every product. |
+| `policies` | `requireDomainTag` | `bool` | `true` | Require at least one `metadata.tags` entry on every product. |
+| `policies` | `enforceManagedCheckInCI` | `bool` | `true` | Policy toggle recorded on `PlatformConfig` for CI governance. |
+| `policies` | `requireMartContracts` | `bool` | `true` | Require at least one mart and require every mart contract to declare `uniqueKey` or `notNull`. |
+| `policies` | `generateCodeowners` | `bool` | `true` | Emit `.github/CODEOWNERS` mapping `/products/<domain>/<name>/` to `metadata.owner`. |
+| `policies` | `generateDagster` | `bool` | `false` | Emit `orchestration/dagster_definitions.py` via `DagsterWorkspaceProvider`. |
+| `policies` | `generateCatalog` | `bool` | `false` | Emit `catalog/catalog.yaml`, `catalog/CATALOG.md`, and `catalog/index.html` via `CatalogWorkspaceProvider`. |
+| `policies` | `allowedExportDestinations` | `list[str] \| null` | `null` | Optional allow-list restricting `export.targets[].destination`. |
+
+---
+
+## `products/<domain>/<name>/data-product.yaml` (`DataProduct`)
+
+Discovered automatically via `products/*/*/data-product.yaml`. Both `metadata.domain` and `metadata.name` must match `^[a-z][a-z0-9_]*$` and match their directory path.
+
+```yaml
+apiVersion: dpf.dev/v1alpha1
+kind: DataProduct
+managed: true
+metadata:
+  name: invoices
+  domain: billing
+  owner: "@acme/billing-data"
+  tags: [billing, tier-1]
+consumes:
+  - core/customers.dim_customers
+capabilities:
+  ingestion:
+    provider: dlt
+    schedule: "0 * * * *"
+    sources:
+      - type: custom
+        name: billing_api
+        resources: [invoices, line_items]
+        writeDisposition: merge
+        primaryKey: id
+  transformation:
+    provider: sqlmesh
+    dialect: duckdb
+    marts:
+      - name: mart_invoices
+        contract:
+          uniqueKey: [invoice_id]
+          notNull: [invoice_id, customer_id]
+  export:
+    provider: dlt
+    targets:
+      - name: invoices_parquet
+        fromMart: mart_invoices
+        destination: filesystem
+        format: parquet
+  bi:
+    provider: streamlit
+    title: Billing Invoices
+    port: 8501
+  api:
+    provider: fastapi
+    title: Billing Invoices API
+    port: 8000
+```
+
+### Rules & Validation Summary
+
+- **At least one capability** must be configured (`ingestion`, `transformation`, `export`, `bi`, or `api`).
+- **`ingestion`**: Declare either `source` (single `IngestionSource`) or `sources` (non-empty `list[IngestionSource]`), never both. Resource names across sources in the same product must be unique.
+- **`consumes`**: Entries must match `<domain>/<name>.<mart>` (lowercase `snake_case`). `validate_workspace()` rejects unknown upstream products, unknown upstream marts, self-references, and dependency cycles.
+- **`export`**: When `transformation` is configured, `export.targets[].fromMart` must reference a mart declared in `transformation.marts`.
+- **`bi` / `api`**: Must declare at least one entry in `consumes` or local `transformation.marts`.

@@ -1,4 +1,14 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/dpf.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/dpf-light.svg">
+    <img src="assets/dpf-light.svg" alt="dpf logo" width="160">
+  </picture>
+</p>
+
 # Data Product Factory (`dpf`)
+
+[![Documentation Status](https://readthedocs.org/projects/dpf/badge/?version=latest)](https://dpf.readthedocs.io/en/latest/?badge=latest)
 
 An open-source, **Projen-style Data Product Factory** for Data Platform Teams.
 
@@ -88,5 +98,6 @@ datahub = "my_dpf_plugin:DataHubCatalogProvider"
 
 ## Documentation
 
+- **[Read the Docs (dpf.readthedocs.io)](https://dpf.readthedocs.io/)** — Full documentation, provider guides, CLI reference, and API docs.
 - [docs/workflows.md](docs/workflows.md) — Plain-language IR overview, `[MANAGED]` vs `[SCAFFOLD]` ownership matrix, end-to-end capability glue flow, and Platform / Domain Engineer workflows.
 - [docs/architecture.md](docs/architecture.md) — Compiler architecture, manifest schemas, two-pass IR engine, drift detection, and CI integration.

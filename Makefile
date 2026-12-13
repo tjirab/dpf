@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install uninstall sync lint test cov check
+.PHONY: help install uninstall sync lint test cov check docs-serve docs-build
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -30,3 +30,9 @@ cov: ## Run pytest with coverage report
 	uv run pytest --cov=dpf --cov-report=term-missing
 
 check: lint test ## Run lint and tests
+
+docs-serve: ## Run local documentation server
+	uv run --group docs mkdocs serve
+
+docs-build: ## Build documentation in strict mode
+	uv run --group docs mkdocs build --strict
