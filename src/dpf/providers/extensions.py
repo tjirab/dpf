@@ -105,3 +105,37 @@ class CatalogWorkspaceProvider:
                 ownership=FileOwnership.MANAGED,
             ),
         ]
+
+
+_TFF_SUPPORTED_ENGINES = frozenset({"sqlmesh", "dbt", "dataform"})
+
+
+class TffWorkspaceProvider:
+    """Horizontal governance provider generating tff fitness_functions.yaml per transform."""
+
+    name = "tff"
+
+    def resolve(self, workspace_ir: WorkspaceIR) -> list[FileSpec]:
+        if not workspace_ir.platform.policies.fitness_functions.enabled:
+            return []
+
+        files: list[FileSpec] = []
+        for product in workspace_ir.products:
+            if not product.manifest.managed:
+                continue
+            transform = product.manifest.capabilities.transformation
+            if transform is None or transform.provider not in _TFF_SUPPORTED_ENGINES:
+                continue
+            dialect = transform.dialect if transform.provider == "sqlmesh" else None
+            files.append(
+                FileSpec(
+                    relative_path=product.product_path / "transform" / "fitness_functions.yaml",
+                    content=render_template(
+                        "workspace/fitness_functions.yaml.j2",
+                        engine=transform.provider,
+                        dialect=dialect,
+                    ),
+                    ownership=FileOwnership.MANAGED,
+                )
+            )
+        return files

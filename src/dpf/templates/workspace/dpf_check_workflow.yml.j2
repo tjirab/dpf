@@ -51,3 +51,22 @@ jobs:
 {% endif %}
       - name: Run local dev verification for ${{ "{{" }} matrix.product {{ "}}" }}
         run: uv run dpf dev "${{ "{{" }} matrix.product {{ "}}" }}"
+{% if tff_enabled %}
+      - name: Check if transformation fitness functions apply
+        id: tff-check
+        run: |
+          if [ -f "products/${{ "{{" }} matrix.product {{ "}}" }}/transform/fitness_functions.yaml" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Run transformation fitness functions (tff)
+        if: steps.tff-check.outputs.enabled == 'true'
+        uses: tjirab/tff@v1
+        with:
+          project-dir: products/${{ "{{" }} matrix.product {{ "}}" }}/transform
+          config: products/${{ "{{" }} matrix.product {{ "}}" }}/transform/fitness_functions.yaml
+{% if tff_fail_under is not none %}
+          fail-under: {{ tff_fail_under }}
+{% endif %}
+{% endif %}

@@ -76,7 +76,8 @@ Run `make uninstall` (or `dpf upgrade --force`) when you want to switch back to 
 `dpf` uses a **two-pass compilation pipeline** (`ProductIR` -> `WorkspaceIR`) extensible via Python `entry_points`:
 
 - **Product providers** (Pass 1): `dpf.providers.ingestion`, `dpf.providers.transformation`, `dpf.providers.export`, `dpf.providers.bi`, `dpf.providers.api`
-- **Horizontal workspace providers** (Pass 2): `dpf.workspace.providers`
+- **Horizontal workspace providers** (Pass 2): `dpf.workspace.providers` (includes `tff` for Transformation Fitness Functions)
+- **Workspace policy & fitness rules**: `dpf.policies` (`capability_fitness`, `mesh_fitness`, plus custom rules)
 
 ```toml
 # In an external plugin package's pyproject.toml

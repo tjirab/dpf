@@ -247,6 +247,20 @@ def main() -> None:
     ),
 )
 @click.option(
+    "--tff/--no-tff",
+    "enable_tff",
+    default=False,
+    show_default=True,
+    help="Enable transformation fitness functions (tff) config and CI checks.",
+)
+@click.option(
+    "--tff-fail-under",
+    "tff_fail_under",
+    type=click.IntRange(0, 100),
+    default=None,
+    help="Minimum tff health score (0-100) required in CI (implies --tff).",
+)
+@click.option(
     "--interactive/--non-interactive",
     default=None,
     help="Force or disable interactive prompts.",
@@ -258,12 +272,15 @@ def init(
     transform_engine: str,
     allow_transform_engines: tuple[str, ...],
     dpf_version: str | None,
+    enable_tff: bool,
+    tff_fail_under: int | None,
     interactive: bool | None,
 ) -> None:
     """Initialize a new dpf monorepo with platform.yaml, uv workspace, and base CI."""
     import yaml
 
     from dpf.models import (
+        FitnessFunctionsPolicy,
         PlatformConfig,
         PlatformDefaults,
         PlatformMetadata,
@@ -278,6 +295,9 @@ def init(
     platform_path = root / "platform.yaml"
     if platform_path.exists():
         raise click.ClickException(f"{platform_path} already exists.")
+
+    if tff_fail_under is not None:
+        enable_tff = True
 
     policy_overrides: dict[str, bool] = {}
     if transform_engine == "both":
@@ -299,12 +319,14 @@ def init(
             prod_engine,
             transform_engine=default_transform,
             allowed_transforms=allowed_transforms,
+            enable_tff=enable_tff,
             console=out,
         )
         name = opts["name"]
         prod_engine = opts["prod_engine"]
         allowed_transforms = opts["allowed_transforms"]
         default_transform = opts["default_transform"]
+        enable_tff = opts["enable_tff"]
         policy_overrides = {
             key: opts[key]
             for key in (
@@ -327,7 +349,13 @@ def init(
                 default=default_transform,
             )
         ),
-        policies=PlatformPolicies(**policy_overrides),
+        policies=PlatformPolicies(
+            **policy_overrides,
+            fitness_functions=FitnessFunctionsPolicy(
+                enabled=enable_tff,
+                fail_under=tff_fail_under if enable_tff else None,
+            ),
+        ),
     )
     payload = config.model_dump(by_alias=True)
     platform_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")

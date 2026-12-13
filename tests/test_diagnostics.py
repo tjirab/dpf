@@ -463,6 +463,7 @@ def test_debug_transform_only_product_and_workspace_info_no_policies(
         "generateCodeowners": False,
         "generateDagster": False,
         "generateCatalog": False,
+        "requireMergePrimaryKey": False,
     }
     plat_path.write_text(yaml.safe_dump(plat, sort_keys=False), encoding="utf-8")
     assert runner.invoke(main, ["sync", "--path", str(repo)]).exit_code == 0
@@ -470,6 +471,31 @@ def test_debug_transform_only_product_and_workspace_info_no_policies(
     res_info = runner.invoke(main, ["info", "--path", str(repo)])
     assert res_info.exit_code == 0, res_info.output
     assert "none" in res_info.output
+
+    # Enable fitnessFunctions + new policy toggles and verify info rendering
+    plat["policies"].update(
+        {
+            "fitnessFunctions": {"enabled": True, "failUnder": 85},
+            "allowCustomIngestion": False,
+            "maxConsumesDepth": 2,
+            "enforceConsumerSeparation": True,
+        }
+    )
+    plat_path.write_text(yaml.safe_dump(plat, sort_keys=False), encoding="utf-8")
+    res_info_ext = runner.invoke(main, ["info", "--path", str(repo)])
+    assert res_info_ext.exit_code == 0, res_info_ext.output
+    assert "fitness_functions(fail_under=85)" in res_info_ext.output
+    assert "allow_custom_ingestion=false" in res_info_ext.output
+    assert "max_consumes_depth=2" in res_info_ext.output
+    assert "enforce_consumer_separation" in res_info_ext.output
+
+    # Also cover fitnessFunctions enabled without failUnder
+    plat["policies"]["fitnessFunctions"] = {"enabled": True}
+    plat_path.write_text(yaml.safe_dump(plat, sort_keys=False), encoding="utf-8")
+    res_info_nofail = runner.invoke(main, ["info", "--path", str(repo)])
+    assert res_info_nofail.exit_code == 0, res_info_nofail.output
+    assert "fitness_functions" in res_info_nofail.output
+    assert "fail_under=" not in res_info_nofail.output
 
     # Test debug with custom transform provider not in _TRANSFORM_BINARIES & no .venv
     _mock_passing_doctor(monkeypatch)

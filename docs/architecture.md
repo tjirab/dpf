@@ -103,7 +103,7 @@ Located at the monorepo root, `platform.yaml` defines platform-wide defaults, pr
   - `dpfVersion`: Optional PEP 508 specifier, version, VCS/file URL, or local path included in root `[dependency-groups].dev` (defaults to `null`, omitting `dpf` from dev deps and installing the CLI in CI via `uv tool install`).
 - **`providers`**: `allowed` list and `default` provider name for `ingestion`, `transformation`, `export`, `bi`, and `api`.
 - **`policies`**:
-  - `requireOwner`, `requireDomainTag`, `enforceManagedCheckInCI`, `requireMartContracts`, `generateCodeowners`, `generateDagster`, `generateCatalog`, and optional `allowedExportDestinations`.
+  - `requireOwner`, `requireDomainTag`, `enforceManagedCheckInCI`, `requireMartContracts`, `generateCodeowners`, `generateDagster`, `generateCatalog`, `fitnessFunctions` (`enabled`, optional `failUnder`), `requireMergePrimaryKey`, `allowCustomIngestion`, `maxConsumesDepth`, `enforceConsumerSeparation`, and optional `allowedExportDestinations`.
 
 ### `products/<domain>/<name>/data-product.yaml` (`DataProduct`)
 
@@ -238,6 +238,7 @@ Products are first topologically ordered by `consumes` (`_order_products_by_cons
 - **`CodeownersWorkspaceProvider`**: Emits `.github/CODEOWNERS` mapping `/products/<domain>/<name>/` to `metadata.owner` when `policies.generateCodeowners` is enabled.
 - **`DagsterWorkspaceProvider`**: Emits `orchestration/dagster_definitions.py` with `@asset` dependencies wired from `consumes` and schedules from `ingestion.schedule` when `policies.generateDagster` is enabled.
 - **`CatalogWorkspaceProvider`**: Emits `catalog/catalog.yaml`, `catalog/CATALOG.md` (with a Mermaid lineage graph), and `catalog/index.html` (deterministic self-contained interactive SVG explorer) when `policies.generateCatalog` is enabled.
+- **`TffWorkspaceProvider`**: Emits managed `transform/fitness_functions.yaml` per managed transformation product (`sqlmesh`, `dbt`, `dataform`) and wires `tjirab/tff@v1` checks into `.github/workflows/dpf-check.yml` when `policies.fitnessFunctions.enabled` is true.
 
 ---
 
@@ -252,7 +253,8 @@ Products are first topologically ordered by `consumes` (`_order_products_by_cons
 | `dpf.providers.export` | Pass 1 | `ProductCapabilityProvider` | `dlt` (`DltExportProvider`) |
 | `dpf.providers.bi` | Pass 1 | `ProductCapabilityProvider` | `streamlit` (`StreamlitBiProvider`) |
 | `dpf.providers.api` | Pass 1 | `ProductCapabilityProvider` | `fastapi` (`FastApiProvider`) |
-| `dpf.workspace.providers` | Pass 2 | `WorkspaceCapabilityProvider` | `core_workspace`, `github_actions`, `codeowners`, `dagster`, `catalog` |
+| `dpf.workspace.providers` | Pass 2 | `WorkspaceCapabilityProvider` | `core_workspace`, `github_actions`, `codeowners`, `dagster`, `catalog`, `tff` |
+| `dpf.policies` | Validation | `PolicyRule` | `capability_fitness`, `mesh_fitness` |
 
 Providers are indexed by `provider.name` within each group:
 - Registering an entry point with a **new `name`** adds an additional capability or horizontal workspace provider (which can then be allow-listed in `platform.yaml` for Pass 1, or automatically executed in Pass 2).
@@ -306,6 +308,7 @@ Before synthesis or drift checking, `validate_workspace()` (`src/dpf/policy.py`)
 - **Transformation contracts:** When `policies.requireMartContracts` is enabled, requires at least one mart and requires every mart contract to declare `uniqueKey` or `notNull`.
 - **Export, BI & API wiring:** Verifies every `export.targets[].fromMart` exists in `capabilities.transformation.marts` (when transformation is configured), checks `target.destination` against `policies.allowedExportDestinations` if configured, and requires `capabilities.bi` / `capabilities.api` products to declare `consumes` or local `transformation.marts`.
 - **Cross-product `consumes` integrity:** Verifies consumed products and marts exist, rejects self-consumption, and detects circular `consumes` dependency graphs.
+- **Pluggable capability & mesh fitness rules (`dpf.policies`):** Evaluates built-in `CapabilityFitnessPolicyRule` (`requireMergePrimaryKey`, `allowCustomIngestion`, `enforceConsumerSeparation`) and `MeshFitnessPolicyRule` (`maxConsumesDepth`), plus any external `dpf.policies` plugins.
 
 ---
 

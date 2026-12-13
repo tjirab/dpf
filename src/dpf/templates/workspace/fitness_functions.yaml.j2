@@ -1,0 +1,14 @@
+engine: {{ engine }}
+{% if dialect %}
+dialect: {{ dialect }}
+{% endif %}
+layers:
+  order:
+    - staging
+    - intermediate
+    - marts
+  rules:
+    - layer: marts
+      allowed_upstream:
+        - staging
+        - intermediate

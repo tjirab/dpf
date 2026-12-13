@@ -37,6 +37,11 @@ github_actions = "dpf.providers.workspace:GitHubActionsWorkspaceProvider"
 codeowners = "dpf.providers.workspace:CodeownersWorkspaceProvider"
 dagster = "dpf.providers.extensions:DagsterWorkspaceProvider"
 catalog = "dpf.providers.extensions:CatalogWorkspaceProvider"
+tff = "dpf.providers.extensions:TffWorkspaceProvider"
+
+[project.entry-points."dpf.policies"]
+capability_fitness = "dpf.policy:CapabilityFitnessPolicyRule"
+mesh_fitness = "dpf.policy:MeshFitnessPolicyRule"
 
 [build-system]
 requires = ["hatchling"]
