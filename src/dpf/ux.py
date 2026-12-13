@@ -263,9 +263,21 @@ def render_workspace_info(console: Console, info: dict[str, Any]) -> None:
             "generate_codeowners",
             "generate_dagster",
             "generate_catalog",
+            "require_merge_primary_key",
+            "enforce_consumer_separation",
         )
         if pol[key]
     ]
+    if not pol["allow_custom_ingestion"]:
+        enabled_policies.append("allow_custom_ingestion=false")
+    if pol["max_consumes_depth"] is not None:
+        enabled_policies.append(f"max_consumes_depth={pol['max_consumes_depth']}")
+    tff_pol = pol["fitness_functions"]
+    if tff_pol["enabled"]:
+        if tff_pol["fail_under"] is not None:
+            enabled_policies.append(f"fitness_functions(fail_under={tff_pol['fail_under']})")
+        else:
+            enabled_policies.append("fitness_functions")
     if pol["allowed_export_destinations"] is not None:
         enabled_policies.append(
             f"allowed_export_destinations={','.join(pol['allowed_export_destinations'])}"
@@ -867,6 +879,7 @@ def prompt_init_options(
     transform_engine: str = "sqlmesh",
     *,
     allowed_transforms: list[str] | None = None,
+    enable_tff: bool = False,
     console: Console | None = None,
 ) -> dict[str, Any]:
     """Interactively guide platform teams through `dpf init` configuration."""
@@ -956,6 +969,12 @@ def prompt_init_options(
                     checked=False,
                 ),
                 SelectOption(
+                    "enable_tff",
+                    "Fitness functions (tff)",
+                    "Generate tff fitness_functions.yaml and CI checks for transforms",
+                    checked=enable_tff,
+                ),
+                SelectOption(
                     "require_owner",
                     "Require owner",
                     "Require metadata.owner on every data product",
@@ -986,6 +1005,7 @@ def prompt_init_options(
         "generate_codeowners": "generate_codeowners" in selected_policies,
         "generate_dagster": "generate_dagster" in selected_policies,
         "generate_catalog": "generate_catalog" in selected_policies,
+        "enable_tff": "enable_tff" in selected_policies,
         "require_owner": "require_owner" in selected_policies,
         "require_domain_tag": "require_domain_tag" in selected_policies,
         "require_mart_contracts": "require_mart_contracts" in selected_policies,

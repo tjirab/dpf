@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Protocol
 
 from dpf.models import DataProduct, LoadedProduct, PlatformConfig, parse_consume_ref
+from dpf.plugins import load_policy_rules
 
 
 @dataclass(frozen=True)
@@ -15,9 +17,152 @@ class PolicyViolation:
     message: str
 
 
+class PolicyRule(Protocol):
+    """Pluggable governance or fitness rule evaluated across the workspace."""
+
+    name: str
+
+    def check(
+        self,
+        platform: PlatformConfig,
+        products: list[LoadedProduct],
+    ) -> list[PolicyViolation]:
+        """Evaluate policy/fitness checks across platform + discovered products."""
+
+
+def _has_primary_key(pk: str | list[str] | None) -> bool:
+    if isinstance(pk, str):
+        return bool(pk.strip())
+    if isinstance(pk, list):
+        return bool(pk) and all(isinstance(col, str) and bool(col.strip()) for col in pk)
+    return False
+
+
+class CapabilityFitnessPolicyRule:
+    """Manifest-level capability fitness checks (ingestion PK, custom sources, separation)."""
+
+    name = "capability_fitness"
+
+    def check(
+        self,
+        platform: PlatformConfig,
+        products: list[LoadedProduct],
+    ) -> list[PolicyViolation]:
+        violations: list[PolicyViolation] = []
+        policies = platform.policies
+        for item in products:
+            dp = item.manifest
+            scope = dp.qualified_id
+            caps = dp.capabilities
+
+            if caps.ingestion is not None:
+                for src in caps.ingestion.all_sources:
+                    if (
+                        policies.require_merge_primary_key
+                        and src.write_disposition == "merge"
+                        and not _has_primary_key(src.primary_key)
+                    ):
+                        violations.append(
+                            PolicyViolation(
+                                scope,
+                                f"Ingestion source '{src.name}' uses writeDisposition 'merge' "
+                                "and requires a non-empty primaryKey",
+                            )
+                        )
+                    if not policies.allow_custom_ingestion and src.type == "custom":
+                        violations.append(
+                            PolicyViolation(
+                                scope,
+                                f"Custom ingestion source '{src.name}' is disallowed by platform "
+                                "(allowCustomIngestion=false)",
+                            )
+                        )
+
+            if policies.enforce_consumer_separation and caps.ingestion is not None:
+                consumer_caps = [
+                    cap_name
+                    for cap_name, cap in (("bi", caps.bi), ("api", caps.api))
+                    if cap is not None
+                ]
+                if consumer_caps:
+                    violations.append(
+                        PolicyViolation(
+                            scope,
+                            f"Product combines 'ingestion' with consumer capability "
+                            f"({', '.join(consumer_caps)}); platform enforces consumer separation "
+                            "(split BI/API into a consumer product)",
+                        )
+                    )
+
+        return violations
+
+
+def _build_consume_edges(products_by_id: dict[str, DataProduct]) -> dict[str, list[str]]:
+    edges: dict[str, list[str]] = {}
+    for scope, dp in products_by_id.items():
+        deps: list[str] = []
+        for ref in dp.consumes:
+            upstream_id, _ = parse_consume_ref(ref)
+            if (
+                upstream_id in products_by_id
+                and upstream_id != scope
+                and upstream_id not in deps
+            ):
+                deps.append(upstream_id)
+        edges[scope] = deps
+    return edges
+
+
+class MeshFitnessPolicyRule:
+    """Workspace-level mesh topology fitness checks (e.g., max consumes chain depth)."""
+
+    name = "mesh_fitness"
+
+    def check(
+        self,
+        platform: PlatformConfig,
+        products: list[LoadedProduct],
+    ) -> list[PolicyViolation]:
+        max_depth = platform.policies.max_consumes_depth
+        if max_depth is None:
+            return []
+
+        products_by_id = {item.manifest.qualified_id: item.manifest for item in products}
+        edges = _build_consume_edges(products_by_id)
+
+        depths: dict[str, int] = {}
+        visiting: set[str] = set()
+
+        def _depth(node: str) -> int:
+            if node in depths:
+                return depths[node]
+            visiting.add(node)
+            upstream_depths = [_depth(u) for u in edges.get(node, []) if u not in visiting]
+            visiting.remove(node)
+            result = (1 + max(upstream_depths)) if upstream_depths else 0
+            depths[node] = result
+            return result
+
+        violations: list[PolicyViolation] = []
+        for item in products:
+            scope = item.manifest.qualified_id
+            depth = _depth(scope)
+            if depth > max_depth:
+                violations.append(
+                    PolicyViolation(
+                        scope,
+                        f"Consumes chain depth {depth} exceeds platform limit "
+                        f"maxConsumesDepth={max_depth}",
+                    )
+                )
+        return violations
+
+
 def validate_workspace(
     platform: PlatformConfig,
     products: list[LoadedProduct],
+    *,
+    policy_rules: list[PolicyRule] | None = None,
 ) -> list[PolicyViolation]:
     """Validate platform policies, provider allow-lists, and cross-capability contracts."""
     violations: list[PolicyViolation] = []
@@ -176,19 +321,15 @@ def validate_workspace(
                 )
 
     violations.extend(_detect_consume_cycles(products_by_id))
+    rules = policy_rules if policy_rules is not None else load_policy_rules()
+    for rule in rules:
+        violations.extend(rule.check(platform, products))
     return violations
 
 
 def _detect_consume_cycles(products_by_id: dict[str, DataProduct]) -> list[PolicyViolation]:
     """Detect circular consumes dependencies between products."""
-    edges: dict[str, list[str]] = {}
-    for scope, dp in products_by_id.items():
-        deps: list[str] = []
-        for ref in dp.consumes:
-            upstream_id, _ = parse_consume_ref(ref)
-            if upstream_id in products_by_id and upstream_id != scope and upstream_id not in deps:
-                deps.append(upstream_id)
-        edges[scope] = deps
+    edges = _build_consume_edges(products_by_id)
 
     state: dict[str, int] = {}
     stack: list[str] = []

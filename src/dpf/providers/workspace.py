@@ -88,12 +88,15 @@ class GitHubActionsWorkspaceProvider:
 
     def resolve(self, workspace_ir: WorkspaceIR) -> list[FileSpec]:
         dpf_in_dev = workspace_ir.platform.defaults.dpf_dependency is not None
+        tff_policy = workspace_ir.platform.policies.fitness_functions
         files: list[FileSpec] = [
             FileSpec(
                 relative_path=Path(".github/workflows/dpf-check.yml"),
                 content=render_template(
                     "workspace/dpf_check_workflow.yml.j2",
                     dpf_in_dev=dpf_in_dev,
+                    tff_enabled=tff_policy.enabled,
+                    tff_fail_under=tff_policy.fail_under,
                 ),
                 ownership=FileOwnership.MANAGED,
             )

@@ -223,6 +223,14 @@ def collect_workspace_info(root: Path) -> dict[str, Any]:
             "generate_codeowners": platform.policies.generate_codeowners,
             "generate_dagster": platform.policies.generate_dagster,
             "generate_catalog": platform.policies.generate_catalog,
+            "fitness_functions": {
+                "enabled": platform.policies.fitness_functions.enabled,
+                "fail_under": platform.policies.fitness_functions.fail_under,
+            },
+            "require_merge_primary_key": platform.policies.require_merge_primary_key,
+            "allow_custom_ingestion": platform.policies.allow_custom_ingestion,
+            "max_consumes_depth": platform.policies.max_consumes_depth,
+            "enforce_consumer_separation": platform.policies.enforce_consumer_separation,
             "allowed_export_destinations": platform.policies.allowed_export_destinations,
         },
         "product_counts": {

@@ -91,6 +91,13 @@ class PlatformProviders(_StrictModel):
     )
 
 
+class FitnessFunctionsPolicy(_StrictModel):
+    """Configuration for Transformation Fitness Functions (tff) synthesis and CI gating."""
+
+    enabled: bool = False
+    fail_under: int | None = Field(default=None, alias="failUnder", ge=0, le=100)
+
+
 class PlatformPolicies(_StrictModel):
     require_owner: bool = Field(default=True, alias="requireOwner")
     require_domain_tag: bool = Field(default=True, alias="requireDomainTag")
@@ -99,6 +106,15 @@ class PlatformPolicies(_StrictModel):
     generate_codeowners: bool = Field(default=True, alias="generateCodeowners")
     generate_dagster: bool = Field(default=False, alias="generateDagster")
     generate_catalog: bool = Field(default=False, alias="generateCatalog")
+    fitness_functions: FitnessFunctionsPolicy = Field(
+        default_factory=FitnessFunctionsPolicy, alias="fitnessFunctions"
+    )
+    require_merge_primary_key: bool = Field(default=True, alias="requireMergePrimaryKey")
+    allow_custom_ingestion: bool = Field(default=True, alias="allowCustomIngestion")
+    max_consumes_depth: int | None = Field(default=None, alias="maxConsumesDepth", ge=1)
+    enforce_consumer_separation: bool = Field(
+        default=False, alias="enforceConsumerSeparation"
+    )
     allowed_export_destinations: list[str] | None = Field(
         default=None, alias="allowedExportDestinations"
     )
