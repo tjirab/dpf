@@ -72,6 +72,18 @@ def collect_serving_marts(product_ir: ProductIR) -> list[ExposedMart]:
     return marts
 
 
+def collect_staging_tables(product_ir: ProductIR) -> list[tuple[str, str]]:
+    """Return deduplicated `(raw_schema, table_name)` pairs across exposed datasets."""
+    tables: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for ds in product_ir.exposed_datasets:
+        for table in ds.table_names:
+            if table not in seen:
+                seen.add(table)
+                tables.append((ds.schema_name, table))
+    return tables
+
+
 def build_mart_registry_entries(
     marts: list[ExposedMart],
     base: Path,

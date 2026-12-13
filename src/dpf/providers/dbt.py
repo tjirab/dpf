@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from dpf.ir import ExposedMart, FileOwnership, FileSpec, ProductIR, mart_contract_columns
+from dpf.ir import (
+    ExposedMart,
+    FileOwnership,
+    FileSpec,
+    ProductIR,
+    collect_staging_tables,
+    mart_contract_columns,
+)
 from dpf.models import MartContract, PlatformConfig
 from dpf.templates import render_template
 
@@ -103,25 +110,27 @@ class DbtTransformationProvider:
         select_columns = ["id", "sample_value"]
         test_row: dict[str, str | int] = {"id": "row_1", "sample_value": 100}
 
-        if product_ir.exposed_datasets:
-            raw_ds = product_ir.exposed_datasets[0]
-            files.append(
-                FileSpec(
-                    relative_path=base
-                    / "transform"
-                    / "models"
-                    / "staging"
-                    / f"stg_{dp.metadata.name}.sql",
-                    content=render_template(
-                        "dbt/staging_model.sql.j2",
-                        raw_schema=raw_ds.schema_name,
-                        primary_table=raw_ds.table_names[0],
-                    ),
-                    ownership=FileOwnership.SCAFFOLD,
+        staging_tables = collect_staging_tables(product_ir)
+        if staging_tables:
+            first_table = staging_tables[0][1]
+            for raw_schema, table_name in staging_tables:
+                files.append(
+                    FileSpec(
+                        relative_path=base
+                        / "transform"
+                        / "models"
+                        / "staging"
+                        / f"stg_{table_name}.sql",
+                        content=render_template(
+                            "dbt/staging_model.sql.j2",
+                            raw_schema=raw_schema,
+                            primary_table=table_name,
+                        ),
+                        ownership=FileOwnership.SCAFFOLD,
+                    )
                 )
-            )
-            source_expr = f"{{{{ ref('stg_{dp.metadata.name}') }}}}"
-            input_expr = f"ref('stg_{dp.metadata.name}')"
+            source_expr = f"{{{{ ref('stg_{first_table}') }}}}"
+            input_expr = f"ref('stg_{first_table}')"
         elif product_ir.consumed_marts:
             upstream_mart = product_ir.consumed_marts[0]
             source_expr = (

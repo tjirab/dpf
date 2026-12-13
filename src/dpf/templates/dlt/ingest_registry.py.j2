@@ -1,0 +1,10 @@
+from __future__ import annotations
+
+{% for res in resources %}
+from ingest.resources.{{ res }} import {{ res }}_resource
+{% endfor %}
+
+
+def build_resources() -> list:
+    """Return all auto-wired custom dlt resources declared in data-product.yaml."""
+    return [{% for res in resources %}{{ res }}_resource(){{ ", " if not loop.last else "" }}{% endfor %}]

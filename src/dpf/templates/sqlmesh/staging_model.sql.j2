@@ -1,5 +1,5 @@
 MODEL (
-  name {{ schema_name }}.stg_{{ product_name }},
+  name {{ schema_name }}.{{ model_name }},
   kind FULL,
   audits (
     not_null(columns := (id))

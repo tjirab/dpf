@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 ProdEngine = Literal["snowflake", "bigquery", "postgres", "motherduck"]
 _DPF_SPEC_RE = re.compile(r"^dpf(?:\s|$|[<>=!~@\[])", re.IGNORECASE)
@@ -134,8 +134,35 @@ class IngestionSource(_StrictModel):
 
 class IngestionCapability(_StrictModel):
     provider: str = "dlt"
-    source: IngestionSource
+    source: IngestionSource | None = None
+    sources: list[IngestionSource] = Field(default_factory=list)
     schedule: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_sources(self) -> IngestionCapability:
+        if self.source is not None and self.sources:
+            raise ValueError("Ingestion capability cannot specify both 'source' and 'sources'")
+        if self.source is None and not self.sources:
+            raise ValueError(
+                "Ingestion capability requires either 'source' or non-empty 'sources'"
+            )
+        seen: set[str] = set()
+        for src in self.all_sources:
+            for resource in src.resources:
+                if resource in seen:
+                    raise ValueError(f"Duplicate ingestion resource '{resource}' across sources")
+                seen.add(resource)
+        return self
+
+    @property
+    def all_sources(self) -> list[IngestionSource]:
+        """Return configured ingestion sources normalized as a non-empty list."""
+        return [self.source] if self.source is not None else list(self.sources)
+
+    @property
+    def all_resources(self) -> list[str]:
+        """Return flattened resource table names across all configured sources."""
+        return [res for src in self.all_sources for res in src.resources]
 
 
 class MartContract(_StrictModel):

@@ -29,16 +29,25 @@ class DltIngestionProvider:
         base = product_ir.product_path
         dataset_name = f"raw_{dp.slug}"
         prod_engine = platform.defaults.prod_engine
+        all_sources = ingestion.all_sources
 
-        product_ir.exposed_datasets.append(
-            ExposedDataset(
-                schema_name=dataset_name,
-                table_names=list(ingestion.source.resources),
-                primary_key=ingestion.source.primary_key,
-                table_columns=product_ir.raw_schemas,
+        for src in all_sources:
+            product_ir.exposed_datasets.append(
+                ExposedDataset(
+                    schema_name=dataset_name,
+                    table_names=list(src.resources),
+                    primary_key=src.primary_key,
+                    table_columns=product_ir.raw_schemas,
+                )
             )
-        )
         _add_unique_deps(product_ir, _DLT_DEPS)
+
+        custom_sources = [s for s in all_sources if s.type == "custom"]
+        verified_sources = [
+            {"name": s.name, "resources": list(s.resources)}
+            for s in all_sources
+            if s.type == "verified"
+        ]
 
         files = [
             FileSpec(
@@ -59,23 +68,49 @@ class DltIngestionProvider:
                     prod_engine=prod_engine,
                     pipeline_name=f"{dp.slug}_ingest",
                     qualified_id=dp.qualified_id,
-                    source_type=ingestion.source.type,
-                    source_name=ingestion.source.name,
-                    resources=ingestion.source.resources,
+                    has_custom=bool(custom_sources),
+                    verified_sources=verified_sources,
                 ),
                 ownership=FileOwnership.MANAGED,
             ),
         ]
-        if ingestion.source.type == "custom":
+        if custom_sources:
+            custom_resource_names = [res for src in custom_sources for res in src.resources]
+            files.append(
+                FileSpec(
+                    relative_path=base / "ingest" / "resources" / "__init__.py",
+                    content='"""Custom dlt resource modules."""\n',
+                    ownership=FileOwnership.MANAGED,
+                )
+            )
+            for src in custom_sources:
+                for res in src.resources:
+                    files.append(
+                        FileSpec(
+                            relative_path=base / "ingest" / "resources" / f"{res}.py",
+                            content=render_template(
+                                "dlt/ingest_resource.py.j2",
+                                resource_name=res,
+                                write_disposition=src.write_disposition,
+                                primary_key=src.primary_key,
+                            ),
+                            ownership=FileOwnership.SCAFFOLD,
+                        )
+                    )
+            files.append(
+                FileSpec(
+                    relative_path=base / "ingest" / "registry.py",
+                    content=render_template(
+                        "dlt/ingest_registry.py.j2",
+                        resources=custom_resource_names,
+                    ),
+                    ownership=FileOwnership.MANAGED,
+                )
+            )
             files.append(
                 FileSpec(
                     relative_path=base / "ingest" / "source.py",
-                    content=render_template(
-                        "dlt/ingest_source.py.j2",
-                        resources=ingestion.source.resources,
-                        write_disposition=ingestion.source.write_disposition,
-                        primary_key=ingestion.source.primary_key,
-                    ),
+                    content=render_template("dlt/ingest_source.py.j2"),
                     ownership=FileOwnership.SCAFFOLD,
                 )
             )

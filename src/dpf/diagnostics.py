@@ -256,13 +256,25 @@ def _build_product_info(
         "api": None,
     }
     if caps.ingestion is not None:
+        all_sources = caps.ingestion.all_sources
+        first_src = all_sources[0]
         cap_summary["ingestion"] = {
             "provider": caps.ingestion.provider,
-            "source_type": caps.ingestion.source.type,
-            "source_name": caps.ingestion.source.name,
-            "resources": list(caps.ingestion.source.resources),
-            "write_disposition": caps.ingestion.source.write_disposition,
-            "primary_key": caps.ingestion.source.primary_key,
+            "source_type": first_src.type,
+            "source_name": first_src.name,
+            "resources": caps.ingestion.all_resources,
+            "write_disposition": first_src.write_disposition,
+            "primary_key": first_src.primary_key,
+            "sources": [
+                {
+                    "type": s.type,
+                    "name": s.name,
+                    "resources": list(s.resources),
+                    "write_disposition": s.write_disposition,
+                    "primary_key": s.primary_key,
+                }
+                for s in all_sources
+            ],
             "schedule": caps.ingestion.schedule,
         }
     if caps.transformation is not None:
