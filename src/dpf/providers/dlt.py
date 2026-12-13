@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from dpf.ir import ExposedDataset, FileOwnership, FileSpec, ProductIR
 from dpf.models import PlatformConfig
 from dpf.templates import render_template
@@ -131,12 +133,27 @@ class DltExportProvider:
         base = product_ir.product_path
         _add_unique_deps(product_ir, _DLT_DEPS)
 
-        return [
+        targets_ctx = [
+            {
+                "name": t.name,
+                "from_mart": t.from_mart,
+                "destination": t.destination,
+                "format": t.format,
+                "slug": re.sub(r"[^a-zA-Z0-9_]", "_", t.name),
+                "endpoint_env": t.endpoint_env or "DPF_EXPORT_WEBHOOK_URL",
+            }
+            for t in export.targets
+        ]
+        sink_targets = [t for t in targets_ctx if t["destination"] in ("webhook", "custom")]
+
+        files = [
             FileSpec(
                 relative_path=base / "export" / "pipeline.py",
                 content=render_template(
                     "dlt/export_pipeline.py.j2",
-                    targets=export.targets,
+                    targets=targets_ctx,
+                    sink_targets=sink_targets,
+                    has_sinks=bool(sink_targets),
                     schema_name=dp.slug,
                     slug=dp.slug,
                     qualified_id=dp.qualified_id,
@@ -145,3 +162,15 @@ class DltExportProvider:
                 ownership=FileOwnership.MANAGED,
             ),
         ]
+        if sink_targets:
+            files.append(
+                FileSpec(
+                    relative_path=base / "export" / "sink.py",
+                    content=render_template(
+                        "dlt/export_sink.py.j2",
+                        sink_targets=sink_targets,
+                    ),
+                    ownership=FileOwnership.SCAFFOLD,
+                )
+            )
+        return files

@@ -1,0 +1,37 @@
+from __future__ import annotations
+
+import json
+import os
+import urllib.request
+from typing import Any
+
+import dlt
+{% for target in sink_targets %}
+
+
+@dlt.destination(batch_size=100, name="{{ target.slug }}")
+def sink_{{ target.slug }}(items: list[dict[str, Any]], table: dict[str, Any]) -> None:
+{% if target.destination == "webhook" %}
+    """Deliver mart batches to an HTTP webhook configured via {{ target.endpoint_env }}."""
+    url = os.environ.get("{{ target.endpoint_env }}", "").strip()
+    if not url:
+        raise RuntimeError(
+            "Missing {{ target.endpoint_env }} for webhook export target '{{ target.name }}'"
+        )
+    payload = json.dumps({"table": table.get("name"), "items": items}, default=str).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310
+        if resp.status >= 400:
+            raise RuntimeError(
+                f"Webhook export '{{ target.name }}' returned HTTP {resp.status}"
+            )
+{% else %}
+    """Custom rETL sink for '{{ target.name }}'. Replace with SaaS/API client logic."""
+    _ = (items, table)
+{% endif %}
+{% endfor %}

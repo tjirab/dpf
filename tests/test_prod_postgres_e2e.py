@@ -116,7 +116,8 @@ def test_export_pipeline_renders_prod_engine_readers_and_prod_extras(tmp_path: P
     for engine, expected_marker in (
         ("postgres", "import psycopg2"),
         ("motherduck", "DPF_MOTHERDUCK_DATABASE"),
-        ("snowflake", "NotImplementedError"),
+        ("snowflake", "import snowflake.connector"),
+        ("bigquery", "from google.cloud import bigquery"),
     ):
         repo = tmp_path / f"repo_{engine}"
         init_res = runner.invoke(

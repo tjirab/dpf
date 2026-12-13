@@ -184,8 +184,11 @@ class TransformationCapability(_StrictModel):
 class ExportTarget(_StrictModel):
     name: str = Field(min_length=1)
     from_mart: str = Field(min_length=1, alias="fromMart")
-    destination: Literal["filesystem", "duckdb", "postgres", "s3", "gcs"] = "filesystem"
+    destination: Literal[
+        "filesystem", "duckdb", "postgres", "s3", "gcs", "webhook", "custom"
+    ] = "filesystem"
     format: Literal["parquet", "jsonl", "table"] = "parquet"
+    endpoint_env: str | None = Field(default=None, alias="endpointEnv")
 
 
 class ExportCapability(_StrictModel):
