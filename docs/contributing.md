@@ -53,6 +53,13 @@ make docs-build
 - **Two-pass separation:** Keep Pass 1 product resolution (`ProductCapabilityProvider`) decoupled from Pass 2 horizontal synthesis (`WorkspaceCapabilityProvider`).
 - **Strict docs build:** Always run `make docs-build` (`mkdocs build --strict`) before opening a PR when editing documentation, docstrings, or `mkdocs.yml`.
 
+### Testing Guidelines
+
+- **Reuse shared fixtures:** Use `dpf_repo`, `dpf_product_repo`, and `DpfCli` helpers (`run`, `run_json`, `add`, `edit_yaml`) from `tests/conftest.py` instead of repeating `CliRunner()`, `dpf init`, and YAML boilerplate.
+- **Organize tests by module:** Extend the existing test file matching the `src/dpf/` module you changed; only create a new `tests/test_<module>.py` when adding a new source module (avoid per-PR or per-phase test files).
+- **Prefer parametrized unit tests:** Test pure functions, validators, and providers directly with `@pytest.mark.parametrize`; keep `CliRunner` tests to thin happy-path and error-path integration checks.
+- **Avoid branch and coverage bloat:** Share formatting and validation helpers in `src/dpf/` instead of duplicating conditional blocks, and reserve `# pragma: no cover` for trivial defensive OS/encoding guards.
+
 ---
 
 ## Pull Request Process
