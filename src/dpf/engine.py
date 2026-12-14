@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from dpf.ir import (
+    ExposedDataset,
     ExposedMart,
     FileSpec,
     ProductCapabilityProvider,
@@ -90,6 +91,35 @@ def _resolve_consumed_marts(
     return consumed
 
 
+def _populate_unmanaged_metadata(pir: ProductIR) -> None:
+    """Populate exposed datasets and marts from manifest for unmanaged/adopted products."""
+    dp = pir.manifest
+    caps = dp.capabilities
+    if caps.ingestion is not None:
+        dataset_name = f"raw_{dp.slug}"
+        for src in caps.ingestion.all_sources:
+            pir.exposed_datasets.append(
+                ExposedDataset(
+                    schema_name=dataset_name,
+                    table_names=list(src.resources),
+                    primary_key=src.primary_key,
+                    table_columns=pir.raw_schemas,
+                )
+            )
+    if caps.transformation is not None:
+        for mart in caps.transformation.marts:
+            pir.exposed_marts.append(
+                ExposedMart(
+                    schema_name=dp.slug,
+                    name=mart.name,
+                    unique_key=list(mart.contract.unique_key),
+                    not_null=list(mart.contract.not_null),
+                    columns=mart_contract_columns(mart.contract),
+                    product_path=pir.product_path.as_posix(),
+                )
+            )
+
+
 def default_product_providers() -> list[ProductCapabilityProvider]:
     """Return ordered Pass 1 capability providers (ingest -> transform -> export)."""
     return load_product_providers()
@@ -144,6 +174,8 @@ def resolve_workspace(
                 if dep not in pir.dependencies:
                     pir.dependencies.append(dep)
                     pir.custom_dependencies.append(dep)
+        else:
+            _populate_unmanaged_metadata(pir)
         product_irs_by_id[loaded.manifest.qualified_id] = pir
 
     product_irs = [product_irs_by_id[p.manifest.qualified_id] for p in products]

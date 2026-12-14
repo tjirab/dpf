@@ -214,6 +214,23 @@ Disconnect `<domain>/<name>` (or specific managed files via `--file`) from `dpf 
 
 ---
 
+### `dpf adopt TARGET_PATH`
+
+Inspect an existing dbt (`dbt_project.yml`) or SQLMesh (`config.yaml` + `models/`) project in place and scaffold a `managed: false` `data-product.yaml` manifest without generating CI, packaging, or orchestration files. Enables `dpf check`, `dpf lineage`, `dpf explore`, and `dpf affected` on brownfield repositories. Supports `-o/--output` and `--json`.
+
+| Option | Default | Description |
+| :--- | :--- | :--- |
+| `--path PATH` | auto-detect | Monorepo root containing `platform.yaml` (auto-detected from parent directories if omitted). |
+| `--domain TEXT` | inferred | Override inferred `<domain>` identifier. |
+| `--name TEXT` | inferred | Override inferred `<name>` identifier. |
+| `--owner TEXT` | `data-team@example.com` | Product owner written to `metadata.owner`. |
+| `--tag TEXT` | `adopted` | Metadata tag (repeatable). |
+| `--consume TEXT` | `()` | Upstream mart to consume (`<domain>/<name>.<mart>`, repeatable). |
+| `--force` | `False` | Overwrite an existing `data-product.yaml` in `TARGET_PATH`. |
+| `--dry-run` | `False` | Preview the generated manifest without writing to disk. |
+
+---
+
 ### `dpf affected`
 
 Compute `<domain>/<name>` products impacted by git diff or explicit `--changed-file` paths (including transitive downstream consumers). Supports `-o/--output` and `--json`.

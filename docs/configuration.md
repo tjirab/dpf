@@ -19,6 +19,7 @@ defaults:
   localEngine: duckdb
   prodEngine: snowflake
   dpfVersion: null
+  productsDir: products
 providers:
   ingestion:
     allowed: [dlt]
@@ -40,6 +41,10 @@ policies:
   requireDomainTag: true
   enforceManagedCheckInCI: true
   requireMartContracts: true
+  manageRootPyproject: true
+  manageGitignore: true
+  generateCiWorkflow: true
+  generateProductWorkflows: true
   generateCodeowners: true
   generateDagster: false
   generateCatalog: false
@@ -56,13 +61,18 @@ policies:
 | `defaults` | `localEngine` | `"duckdb"` | `"duckdb"` | Local development warehouse engine. |
 | `defaults` | `prodEngine` | `"snowflake" \| "bigquery" \| "postgres" \| "motherduck"` | `"snowflake"` | Production warehouse target compiled into `ingest`, `transform`, `export`, `bi`, and `api` templates. |
 | `defaults` | `dpfVersion` | `str \| null` | `null` | Optional PEP 508 specifier, version, VCS/file URL, or path added to root `[dependency-groups].dev`. When `null`, CI installs `dpf` via `uv tool install`. |
+| `defaults` | `productsDir` | `str` | `"products"` | Relative directory root scanned for `data-product.yaml` manifests (use `"."` for brownfield repos where projects live at the repo root or custom subdirectories). |
 | `providers` | `<capability>.allowed` | `list[str]` (min 1) | builtin provider | Allow-listed provider names for `ingestion`, `transformation`, `export`, `bi`, and `api`. |
 | `providers` | `<capability>.default` | `str` | builtin provider | Default provider used by `dpf add`. |
 | `policies` | `requireOwner` | `bool` | `true` | Require non-empty `metadata.owner` on every product. |
 | `policies` | `requireDomainTag` | `bool` | `true` | Require at least one `metadata.tags` entry on every product. |
-| `policies` | `enforceManagedCheckInCI` | `bool` | `true` | Policy toggle recorded on `PlatformConfig` for CI governance. |
+| `policies` | `enforceManagedCheckInCI` | `bool` | `true` | Include the `dpf check` validation step inside synthesized `.github/workflows/dpf-check.yml`. |
 | `policies` | `requireMartContracts` | `bool` | `true` | Require at least one mart and require every mart contract to declare `uniqueKey` or `notNull`. |
-| `policies` | `generateCodeowners` | `bool` | `true` | Emit `.github/CODEOWNERS` mapping `/products/<domain>/<name>/` to `metadata.owner`. |
+| `policies` | `manageRootPyproject` | `bool` | `true` | Synthesize the root `uv` workspace `pyproject.toml` via `CoreWorkspaceProvider`. Set `false` in brownfield repositories with existing packaging. |
+| `policies` | `manageGitignore` | `bool` | `true` | Synthesize the root `.gitignore` via `CoreWorkspaceProvider`. Set `false` to preserve an existing `.gitignore`. |
+| `policies` | `generateCiWorkflow` | `bool` | `true` | Emit `.github/workflows/dpf-check.yml` via `GitHubActionsWorkspaceProvider`. |
+| `policies` | `generateProductWorkflows` | `bool` | `true` | Emit per-product `.github/workflows/product-<domain>-<name>.yml` files for managed products. |
+| `policies` | `generateCodeowners` | `bool` | `true` | Emit `.github/CODEOWNERS` mapping product paths to `metadata.owner`. |
 | `policies` | `generateDagster` | `bool` | `false` | Emit `orchestration/dagster_definitions.py` via `DagsterWorkspaceProvider`. |
 | `policies` | `generateCatalog` | `bool` | `false` | Emit `catalog/catalog.yaml`, `catalog/CATALOG.md`, and `catalog/index.html` via `CatalogWorkspaceProvider`. |
 | `policies` | `allowedExportDestinations` | `list[str] \| null` | `null` | Optional allow-list restricting `export.targets[].destination`. |
@@ -71,7 +81,7 @@ policies:
 
 ## `products/<domain>/<name>/data-product.yaml` (`DataProduct`)
 
-Discovered automatically via `products/*/*/data-product.yaml`. Both `metadata.domain` and `metadata.name` must match `^[a-z][a-z0-9_]*$` and match their directory path.
+Discovered automatically under `defaults.productsDir` (default `products/`). Managed products (`managed: true`) must match `<productsDir>/<domain>/<name>/` with lowercase `snake_case` identifiers (`^[a-z][a-z0-9_]*$`). Unmanaged or adopted products (`managed: false`) may reside at any path inside `defaults.productsDir`.
 
 ```yaml
 apiVersion: dpf.dev/v1alpha1

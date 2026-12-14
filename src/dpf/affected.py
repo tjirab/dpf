@@ -41,8 +41,13 @@ def compute_affected_products(
     consumers_of: dict[str, set[str]] = {}
     for item in products:
         qid = item.manifest.qualified_id
-        prefix = f"{item.path.as_posix()}/"
-        if any(f.startswith(prefix) for f in normalized):
+        rel_posix = item.path.as_posix()
+        is_direct_hit = (
+            bool(normalized)
+            if rel_posix == "."
+            else any(f.startswith(f"{rel_posix}/") for f in normalized)
+        )
+        if is_direct_hit:
             affected.add(qid)
         for ref in item.manifest.consumes:
             upstream_id, _ = parse_consume_ref(ref)

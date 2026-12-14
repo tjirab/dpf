@@ -19,6 +19,7 @@ from dpf.models import (
     discover_products,
     load_platform_config,
     parse_consume_ref,
+    resolve_products_root,
 )
 from dpf.policy import PolicyViolation, validate_workspace
 from dpf.synthesizer import _IGNORED_SCAN_DIRS, _read_managed_header
@@ -315,7 +316,8 @@ def load_workspace_and_product(
     item = next((p for p in products if p.manifest.qualified_id == product_id), None)
     if item is None:
         raise LifecycleError(
-            f"Data product '{product_id}' not found under {root / 'products'}",
+            f"Data product '{product_id}' not found under "
+            f"{resolve_products_root(root, platform.defaults.products_dir)}",
             hint="Run `dpf status` to list available data products.",
             exit_code=EXIT_RUNTIME_ERROR,
         )

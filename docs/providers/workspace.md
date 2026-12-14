@@ -8,18 +8,18 @@ Pass 2 providers implement `WorkspaceCapabilityProvider` (`dpf.ir`) and receive 
 
 ### `CoreWorkspaceProvider` (`core_workspace`)
 
-- Synthesizes the root `pyproject.toml` with `[tool.uv.workspace] members = ["products/*/*"]`, `[tool.uv.sources]`, aggregated product `dependencies`, and optional `dpfVersion` in `[dependency-groups].dev`.
+- When `platform.policies.manageRootPyproject` is `true`, synthesizes the root `pyproject.toml` with `[tool.uv.workspace] members` derived from `defaults.productsDir`, `[tool.uv.sources]`, aggregated product `dependencies`, and optional `dpfVersion` in `[dependency-groups].dev`.
 - Synthesizes each managed product's `pyproject.toml` (`dpf-<domain>-<name>`) and `[project.optional-dependencies] prod` extras tailored to `platform.defaults.prodEngine` (e.g. `dlt[snowflake]`, `sqlmesh[snowflake]`, `dbt-snowflake` when `prodEngine != "motherduck"`).
-- Synthesizes `.gitignore` covering `.venv`, `local_data`, `.sqlmesh`, `.dlt` secrets/state, and build caches.
+- When `platform.policies.manageGitignore` is `true`, synthesizes `.gitignore` covering `.venv`, `local_data`, `.sqlmesh`, `.dlt` secrets/state, and build caches.
 
 ### `GitHubActionsWorkspaceProvider` (`github_actions`)
 
-- Emits `.github/workflows/dpf-check.yml` for PRs and pushes to `main` (runs `dpf check` + `dpf affected --json` matrix running `dpf dev` per impacted product).
-- Emits `.github/workflows/product-<domain>-<name>.yml` for each managed product (scheduled via `capabilities.ingestion.schedule` if present).
+- When `platform.policies.generateCiWorkflow` is `true`, emits `.github/workflows/dpf-check.yml` for PRs and pushes to `main` (runs `dpf check` when `policies.enforceManagedCheckInCI` is `true`, plus `dpf affected --json` matrix running `dpf dev` per impacted product).
+- When `platform.policies.generateProductWorkflows` is `true`, emits `.github/workflows/product-<domain>-<name>.yml` for each managed product (scheduled via `capabilities.ingestion.schedule` if present).
 
 ### `CodeownersWorkspaceProvider` (`codeowners`)
 
-- When `platform.policies.generateCodeowners` is `true`, emits `.github/CODEOWNERS` mapping `/products/<domain>/<name>/` to `metadata.owner` (including ejected products that still declare an owner).
+- When `platform.policies.generateCodeowners` is `true`, emits `.github/CODEOWNERS` mapping product directories (or `*` for root `.`) to `metadata.owner` (including ejected and adopted products that declare an owner).
 
 ---
 

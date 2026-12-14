@@ -11,7 +11,12 @@ from pathlib import Path
 from typing import Any
 
 from dpf.ir import FileOwnership, FileSpec, WorkspaceIR
-from dpf.models import discover_products, load_platform_config, parse_consume_ref
+from dpf.models import (
+    discover_products,
+    load_platform_config,
+    parse_consume_ref,
+    resolve_products_root,
+)
 from dpf.synthesizer import render_file_content
 from dpf.templates import render_template
 
@@ -161,7 +166,8 @@ def build_lineage_view(root: Path, product_id: str | None = None) -> dict[str, A
     target = next((p for p in payload["products"] if p["id"] == product_id), None)
     if target is None:
         raise FileNotFoundError(
-            f"Data product '{product_id}' not found under {root / 'products'}"
+            f"Data product '{product_id}' not found under "
+            f"{resolve_products_root(root, platform.defaults.products_dir)}"
         )
 
     up_nodes, up_edges = _collect_reachable_edges(

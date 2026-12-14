@@ -25,7 +25,7 @@ dev = [
 package = false
 
 [tool.uv.workspace]
-members = ["products/*/*"]
+members = ["{{ products_workspace_glob }}"]
 {% if member_packages %}
 
 [tool.uv.sources]

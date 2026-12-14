@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path, PurePosixPath
 from typing import Literal
@@ -55,6 +56,21 @@ class PlatformDefaults(_StrictModel):
     local_engine: Literal["duckdb"] = Field(default="duckdb", alias="localEngine")
     prod_engine: ProdEngine = Field(default="snowflake", alias="prodEngine")
     dpf_version: str | None = Field(default=None, alias="dpfVersion")
+    products_dir: str = Field(default="products", alias="productsDir")
+
+    @field_validator("products_dir")
+    @classmethod
+    def _validate_products_dir(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("defaults.productsDir must be a non-empty relative path")
+        path = Path(cleaned)
+        if path.is_absolute() or ".." in path.parts:
+            raise ValueError(
+                "defaults.productsDir must be a relative path inside the repository"
+            )
+        normalized = path.as_posix()
+        return "." if normalized == "." else normalized.rstrip("/")
 
     @field_validator("dpf_version")
     @classmethod
@@ -117,6 +133,10 @@ class PlatformPolicies(_StrictModel):
     require_domain_tag: bool = Field(default=True, alias="requireDomainTag")
     enforce_managed_check_in_ci: bool = Field(default=True, alias="enforceManagedCheckInCI")
     require_mart_contracts: bool = Field(default=True, alias="requireMartContracts")
+    manage_root_pyproject: bool = Field(default=True, alias="manageRootPyproject")
+    manage_gitignore: bool = Field(default=True, alias="manageGitignore")
+    generate_ci_workflow: bool = Field(default=True, alias="generateCiWorkflow")
+    generate_product_workflows: bool = Field(default=True, alias="generateProductWorkflows")
     generate_codeowners: bool = Field(default=True, alias="generateCodeowners")
     generate_dagster: bool = Field(default=False, alias="generateDagster")
     generate_catalog: bool = Field(default=False, alias="generateCatalog")
@@ -334,22 +354,78 @@ def load_platform_config(root: Path) -> PlatformConfig:
     return PlatformConfig.model_validate(_load_yaml_dict(platform_file))
 
 
-def discover_products(root: Path) -> list[LoadedProduct]:
-    """Discover and validate all products/*/*/data-product.yaml manifests."""
-    products_dir = root / "products"
-    if not products_dir.is_dir():
+_DISCOVERY_IGNORED_DIRS = frozenset(
+    {
+        ".git",
+        ".venv",
+        "venv",
+        "node_modules",
+        "__pycache__",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".mypy_cache",
+        ".sqlmesh",
+        ".cache",
+        "target",
+        "dbt_packages",
+        "local_data",
+        "logs",
+    }
+)
+
+
+def resolve_products_dir(root: Path, products_dir: str | Path | None = None) -> Path:
+    """Resolve the configured relative products root directory for a workspace."""
+    if products_dir is not None:
+        return Path(products_dir)
+    if (root / "platform.yaml").is_file():
+        return Path(load_platform_config(root).defaults.products_dir)
+    return Path("products")
+
+
+def resolve_products_root(root: Path, products_dir: str | Path | None = None) -> Path:
+    """Return the products search root directory under `root`."""
+    rel = resolve_products_dir(root, products_dir)
+    return root if rel == Path(".") else root / rel
+
+
+def discover_products(
+    root: Path, *, products_dir: str | Path | None = None
+) -> list[LoadedProduct]:
+    """Discover and validate data-product.yaml manifests under the configured products root."""
+    rel_products_dir = resolve_products_dir(root, products_dir)
+    search_root = root if rel_products_dir == Path(".") else root / rel_products_dir
+    if not search_root.is_dir():
         return []
 
+    manifest_paths: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(search_root, topdown=True, followlinks=False):
+        current_dir = Path(dirpath)
+        dirnames[:] = sorted(
+            d
+            for d in dirnames
+            if d not in _DISCOVERY_IGNORED_DIRS and not (current_dir / d).is_symlink()
+        )
+        if "data-product.yaml" in filenames:
+            candidate = current_dir / "data-product.yaml"
+            if not candidate.is_symlink():
+                manifest_paths.append(candidate)
+
     loaded: list[LoadedProduct] = []
-    for manifest_path in sorted(products_dir.glob("*/*/data-product.yaml")):
+    for manifest_path in sorted(manifest_paths):
         product_dir = manifest_path.parent
         manifest = DataProduct.model_validate(_load_yaml_dict(manifest_path))
-        expected_rel = Path("products") / manifest.metadata.domain / manifest.metadata.name
         actual_rel = product_dir.relative_to(root)
-        if actual_rel != expected_rel:
-            raise ValueError(
-                f"Product directory '{actual_rel}' does not match metadata '{expected_rel}'"
+        if manifest.managed:
+            expected_rel = (
+                Path(manifest.metadata.domain) / manifest.metadata.name
+                if rel_products_dir == Path(".")
+                else rel_products_dir / manifest.metadata.domain / manifest.metadata.name
             )
+            if actual_rel != expected_rel:
+                raise ValueError(
+                    f"Product directory '{actual_rel}' does not match metadata '{expected_rel}'"
+                )
         loaded.append(LoadedProduct(manifest=manifest, path=actual_rel))
     return loaded
 
