@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -9,7 +10,7 @@ from typing import Any, Literal
 
 import yaml
 
-from dpf.models import DataProduct
+from dpf.models import _DISCOVERY_IGNORED_DIRS, DataProduct
 
 _SQLMESH_MODEL_RE = re.compile(r"\bMODEL\s*\((.*?)\)\s*;", re.IGNORECASE | re.DOTALL)
 _SQLMESH_NAME_RE = re.compile(r"\bname\s+(?:[a-zA-Z0-9_]+\.)?([a-zA-Z0-9_]+)", re.IGNORECASE)
@@ -53,10 +54,28 @@ def _dedup_preserve(items: list[str]) -> list[str]:
     return list(dict.fromkeys(items))
 
 
-def _select_mart_sql_files(models_dir: Path) -> list[Path]:
-    if not models_dir.is_dir():
+def _walk_files(base_dir: Path, suffixes: tuple[str, ...]) -> list[Path]:
+    if not base_dir.is_dir() or base_dir.is_symlink():
         return []
-    sql_files = sorted(p for p in models_dir.rglob("*.sql") if p.is_file())
+    matched: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(base_dir, topdown=True, followlinks=False):
+        current_dir = Path(dirpath)
+        dirnames[:] = sorted(
+            d
+            for d in dirnames
+            if d not in _DISCOVERY_IGNORED_DIRS and not (current_dir / d).is_symlink()
+        )
+        for filename in sorted(filenames):
+            if not filename.endswith(suffixes):
+                continue
+            file_path = current_dir / filename
+            if not file_path.is_symlink():
+                matched.append(file_path)
+    return matched
+
+
+def _select_mart_sql_files(models_dir: Path) -> list[Path]:
+    sql_files = _walk_files(models_dir, (".sql",))
     if not sql_files:
         return []
     marts_files = [p for p in sql_files if "marts" in p.relative_to(models_dir).parts[:-1]]
@@ -71,12 +90,10 @@ def _select_mart_sql_files(models_dir: Path) -> list[Path]:
 
 
 def _extract_dbt_contracts(models_dir: Path) -> dict[str, tuple[list[str], list[str]]]:
-    if not models_dir.is_dir():
+    yaml_files = _walk_files(models_dir, (".yml", ".yaml"))
+    if not yaml_files:
         return {}
     contracts: dict[str, tuple[list[str], list[str]]] = {}
-    yaml_files = sorted(
-        p for p in (*models_dir.rglob("*.yml"), *models_dir.rglob("*.yaml")) if p.is_file()
-    )
     for yml_path in yaml_files:
         raw = yaml.safe_load(yml_path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
@@ -138,12 +155,18 @@ def _inspect_dbt_project(project_dir: Path) -> DetectedProject:
         raise ValueError(f"Expected YAML mapping in {project_dir / 'dbt_project.yml'}")
 
     project_name = str(raw["name"]) if raw.get("name") else None
+    resolved_project_root = project_dir.resolve()
     raw_paths = raw.get("model-paths") or raw.get("source-paths") or ["models"]
-    model_dirs = (
-        [project_dir / str(p) for p in raw_paths]
-        if isinstance(raw_paths, list)
-        else [project_dir / "models"]
-    )
+    path_entries = raw_paths if isinstance(raw_paths, list) else ["models"]
+    model_dirs: list[Path] = []
+    for entry in path_entries:
+        raw_candidate = project_dir / str(entry)
+        candidate = raw_candidate.resolve()
+        if candidate != resolved_project_root and resolved_project_root not in candidate.parents:
+            raise ValueError(
+                f"dbt model path '{entry}' escapes project root '{project_dir}'"
+            )
+        model_dirs.append(raw_candidate)
 
     contracts: dict[str, tuple[list[str], list[str]]] = {}
     sql_files: list[Path] = []

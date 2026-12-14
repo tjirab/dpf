@@ -194,6 +194,53 @@ def test_detect_dbt_variants_and_edge_cases(tmp_path: Path) -> None:
     detected_bare = detect_existing_project(no_models_dbt)
     assert detected_bare.marts == []
 
+    # dbt model-paths traversal (parent escape, absolute path, symlink escape) is rejected
+    outside_dir = tmp_path / "outside_secret"
+    outside_dir.mkdir()
+    (outside_dir / "secret.sql").write_text("SELECT 1;\n", encoding="utf-8")
+
+    for bad_path in ("../../outside_secret", str(outside_dir)):
+        trav_dbt = tmp_path / "trav_dbt"
+        trav_dbt.mkdir(exist_ok=True)
+        (trav_dbt / "dbt_project.yml").write_text(
+            yaml.safe_dump({"name": "trav", "model-paths": [bad_path]}), encoding="utf-8"
+        )
+        with pytest.raises(ValueError, match="escapes project root"):
+            detect_existing_project(trav_dbt)
+
+    sym_escape_dbt = tmp_path / "sym_escape_dbt"
+    sym_escape_dbt.mkdir()
+    (sym_escape_dbt / "dbt_project.yml").write_text(
+        yaml.safe_dump({"name": "sym_escape", "model-paths": ["linked_models"]}), encoding="utf-8"
+    )
+    (sym_escape_dbt / "linked_models").symlink_to(outside_dir)
+    with pytest.raises(ValueError, match="escapes project root"):
+        detect_existing_project(sym_escape_dbt)
+
+    # Symlinks and ignored dirs inside models/ are skipped cleanly
+    safe_dbt = tmp_path / "safe_dbt"
+    _write_dbt_project(safe_dbt, with_profiles=False)
+    models_marts = safe_dbt / "models" / "marts"
+    (models_marts / "sym_model.sql").symlink_to(outside_dir / "secret.sql")
+    (models_marts / "sym_dir").symlink_to(outside_dir)
+    (models_marts / "other.txt").write_text("ignored\n", encoding="utf-8")
+    ignored_pkg = safe_dbt / "models" / "dbt_packages" / "pkg"
+    ignored_pkg.mkdir(parents=True)
+    (ignored_pkg / "pkg_model.sql").write_text("SELECT 1;\n", encoding="utf-8")
+    detected_safe = detect_existing_project(safe_dbt)
+    assert [m.name for m in detected_safe.marts] == ["customers", "orders"]
+
+    # Symlinked models/ directory itself is skipped without error
+    sym_models_dbt = tmp_path / "sym_models_dbt"
+    sym_models_dbt.mkdir()
+    (sym_models_dbt / "internal_target").mkdir()
+    (sym_models_dbt / "internal_target" / "x.sql").write_text("SELECT 1;\n", encoding="utf-8")
+    (sym_models_dbt / "models").symlink_to(sym_models_dbt / "internal_target")
+    (sym_models_dbt / "dbt_project.yml").write_text(
+        yaml.safe_dump({"name": "sym_models"}), encoding="utf-8"
+    )
+    assert detect_existing_project(sym_models_dbt).marts == []
+
 
 def test_detect_sqlmesh_variants_and_missing_project(tmp_path: Path) -> None:
     # SQLMesh via config.py + models/ without MODEL() header and without config.yaml

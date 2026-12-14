@@ -126,13 +126,36 @@ def test_provider_allowlist_violation() -> None:
         ("data_products/", "data_products"),
         (" ./domains/data ", "domains/data"),
         (".", "."),
+        ("./", "."),
     ],
 )
 def test_platform_defaults_products_dir_valid(raw: str, expected: str) -> None:
     assert PlatformDefaults(products_dir=raw).products_dir == expected
 
 
-@pytest.mark.parametrize("bad_dir", ["", "   ", "/abs/path", "../outside", "a/../b"])
+@pytest.mark.parametrize(
+    "bad_dir",
+    [
+        "",
+        "   ",
+        "/",
+        "/abs/path",
+        "../outside",
+        "./../outside",
+        "a/../b",
+        "a/./b",
+        "a//b",
+        "..\\outside",
+        "products\\sub",
+        "products\nfoo",
+        "products\r",
+        'products", "evil',
+        "products/*",
+        "$(whoami)",
+        "products;id",
+        "products sub",
+    ],
+)
 def test_platform_defaults_products_dir_invalid(bad_dir: str) -> None:
     with pytest.raises(ValueError, match="defaults.productsDir"):
         PlatformDefaults(products_dir=bad_dir)

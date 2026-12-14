@@ -14,6 +14,7 @@ ProdEngine = Literal["snowflake", "bigquery", "postgres", "motherduck"]
 _DPF_SPEC_RE = re.compile(r"^dpf(?:\s|$|[<>=!~@\[])", re.IGNORECASE)
 _VERSION_OP_RE = re.compile(r"^(?:>=|<=|==|!=|~=|===|>|<)")
 _CONSUME_REF_RE = re.compile(r"^([a-z][a-z0-9_]*)/([a-z][a-z0-9_]*)\.([a-z][a-z0-9_]*)$")
+_PRODUCTS_DIR_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 def parse_consume_ref(ref: str) -> tuple[str, str]:
@@ -61,16 +62,32 @@ class PlatformDefaults(_StrictModel):
     @field_validator("products_dir")
     @classmethod
     def _validate_products_dir(cls, value: str) -> str:
+        if "\n" in value or "\r" in value or "\\" in value:
+            raise ValueError(
+                "defaults.productsDir must be a relative POSIX path without backslashes or newlines"
+            )
         cleaned = value.strip()
         if not cleaned:
             raise ValueError("defaults.productsDir must be a non-empty relative path")
-        path = Path(cleaned)
-        if path.is_absolute() or ".." in path.parts:
+        if cleaned in (".", "./"):
+            return "."
+        if cleaned.startswith("./"):
+            cleaned = cleaned[2:]
+        cleaned = cleaned.rstrip("/")
+        if not cleaned or cleaned.startswith("/"):
             raise ValueError(
                 "defaults.productsDir must be a relative path inside the repository"
             )
-        normalized = path.as_posix()
-        return "." if normalized == "." else normalized.rstrip("/")
+        segments = cleaned.split("/")
+        if any(
+            seg in ("", ".", "..") or not _PRODUCTS_DIR_SEGMENT_RE.match(seg)
+            for seg in segments
+        ):
+            raise ValueError(
+                "defaults.productsDir must be '.' or safe relative POSIX path segments "
+                "(letters, digits, '.', '_', '-')"
+            )
+        return "/".join(segments)
 
     @field_validator("dpf_version")
     @classmethod

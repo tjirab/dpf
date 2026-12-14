@@ -1121,6 +1121,14 @@ def remove_product(
         )
 
     product_dir = root / item.path
+    resolved_root = root.resolve()
+    resolved_product_dir = product_dir.resolve()
+    if delete_files and resolved_root not in resolved_product_dir.parents:
+        raise LifecycleError(
+            f"Cannot delete files for '{product_id}' because it resides at the repository root",
+            hint="Re-run `dpf remove` without `--delete-files` to remove only `data-product.yaml`.",
+        )
+
     manifest_rel = item.path / "data-product.yaml"
     manifest_abs = root / manifest_rel
     existing_text = manifest_abs.read_text(encoding="utf-8")
@@ -1137,8 +1145,13 @@ def remove_product(
     if not dry_run:
         if delete_files:
             shutil.rmtree(product_dir)
-            domain_dir = product_dir.parent
-            if domain_dir.is_dir() and not any(domain_dir.iterdir()):
+            domain_dir = resolved_product_dir.parent
+            products_root = resolve_products_root(root, platform.defaults.products_dir).resolve()
+            if (
+                products_root in domain_dir.parents
+                and domain_dir.is_dir()
+                and not any(domain_dir.iterdir())
+            ):
                 domain_dir.rmdir()
         else:
             manifest_abs.unlink()
