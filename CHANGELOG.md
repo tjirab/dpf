@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.3.0](https://github.com/tjirab/dpf/compare/v0.2.0...v0.3.0) (2026-12-14)
+
+
+### Features
+
+* add opt-in tff provider, dpf.policies plugins, and manifest fitness rules ([#32](https://github.com/tjirab/dpf/issues/32)) ([1b853d8](https://github.com/tjirab/dpf/commit/1b853d882e45030cc6e66647db93ca6992753b20))
+* **cli:** full product lifecycle commands with comment-preserving YAML edits ([#37](https://github.com/tjirab/dpf/issues/37)) ([3d8f7f5](https://github.com/tjirab/dpf/commit/3d8f7f5bd94e396c57bc24a6f1d62cb61a5334a0))
+* implement API capability, multi-source ingestion, rETL sinks, local ATTACH, and explorer ([#30](https://github.com/tjirab/dpf/issues/30)) ([8f8732f](https://github.com/tjirab/dpf/commit/8f8732f31efd6d67dffb6e2c46f00578bb2f443c))
+
+
+### Documentation
+
+* **readthedocs:** add Read the Docs site, Playfair Display logo, and custom theme ([#36](https://github.com/tjirab/dpf/issues/36)) ([931acca](https://github.com/tjirab/dpf/commit/931acca1255caa2bda01f43f9377814f29da2341))
+
 ## [0.2.0](https://github.com/tjirab/dpf/compare/v0.1.0...v0.2.0) (2026-12-13)
 
 
