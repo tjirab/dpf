@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0](https://github.com/tjirab/dpf/compare/v0.3.0...v0.4.0) (2026-12-14)
+
+
+### Features
+
+* **sync:** safe managed-file sync, per-file eject, and custom product dependencies ([#45](https://github.com/tjirab/dpf/issues/45)) ([906bfe9](https://github.com/tjirab/dpf/commit/906bfe9ec514e85092ee07c8688aa983a8b7fc4b))
+* **workspace:** opt-in horizontal providers and adopt-in-place brownfield mode ([#54](https://github.com/tjirab/dpf/issues/54)) ([d3547b0](https://github.com/tjirab/dpf/commit/d3547b05361483c214b1759b156cd3da2056f2e8))
+
 ## [0.3.0](https://github.com/tjirab/dpf/compare/v0.2.0...v0.3.0) (2026-12-14)
 
 
