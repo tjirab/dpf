@@ -24,7 +24,15 @@ class CoreWorkspaceProvider:
 
         for product in workspace_ir.products:
             member_packages.append(product.package_name)
-            for dep in product.dependencies:
+            custom_set = set(product.custom_dependencies)
+            provider_deps = [d for d in product.dependencies if d not in custom_set]
+            extra_custom = [
+                d
+                for d in product.manifest.dependencies
+                if d not in provider_deps and d not in custom_set
+            ]
+            custom_deps = [*product.custom_dependencies, *extra_custom]
+            for dep in [*provider_deps, *custom_deps]:
                 if dep not in shared_deps:
                     shared_deps.append(dep)
 
@@ -50,7 +58,8 @@ class CoreWorkspaceProvider:
                         package_name=product.package_name,
                         qualified_id=product.manifest.qualified_id,
                         python_version=platform.defaults.python,
-                        dependencies=product.dependencies,
+                        dependencies=provider_deps,
+                        custom_dependencies=custom_deps,
                         prod_deps=prod_deps,
                     ),
                     ownership=FileOwnership.MANAGED,

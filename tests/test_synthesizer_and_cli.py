@@ -66,12 +66,12 @@ def test_cli_init_add_sync_check_idempotency_and_drift(tmp_path: Path) -> None:
     assert res.exit_code == 0, res.output
     assert user_source.read_text(encoding="utf-8") == "# custom user code\n"
 
-    # 6. Hand-editing a managed file is caught by dpf check, dry-run detects it, sync repairs it
+    # 6. Hand-editing a managed file is caught by dpf check, dry-run detects it,
+    #    default sync refuses to overwrite, and sync --force repairs it
     managed_ingest = product_dir / "ingest" / "pipeline.py"
-    managed_ingest.write_text(
-        managed_ingest.read_text(encoding="utf-8") + "\n# manual edit\n",
-        encoding="utf-8",
-    )
+    original_managed = managed_ingest.read_text(encoding="utf-8")
+    edited_managed = original_managed + "\n# manual edit\n"
+    managed_ingest.write_text(edited_managed, encoding="utf-8")
     res = runner.invoke(main, ["check", "--path", str(repo)])
     assert res.exit_code != 0
     assert "checksum mismatch" in res.output
@@ -81,6 +81,12 @@ def test_cli_init_add_sync_check_idempotency_and_drift(tmp_path: Path) -> None:
     assert "0 created, 1 updated" in res.output
 
     res = runner.invoke(main, ["sync", "--path", str(repo)])
+    assert res.exit_code == 2
+    assert "Sync aborted" in res.output
+    assert "--force" in res.output
+    assert managed_ingest.read_text(encoding="utf-8") == edited_managed
+
+    res = runner.invoke(main, ["sync", "--force", "--path", str(repo)])
     assert res.exit_code == 0
     assert "0 created, 1 updated" in res.output
 

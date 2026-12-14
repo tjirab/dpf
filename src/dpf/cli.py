@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 
     from dpf.lifecycle import LifecycleError, MutationResult
     from dpf.models import LoadedProduct, PlatformConfig
-    from dpf.synthesizer import SyncActionKind
+    from dpf.synthesizer import SyncAction, SyncActionKind
 
 _PRODUCT_ARG_RE = re.compile(r"^([a-z][a-z0-9_]*)/([a-z][a-z0-9_]*)$")
 
@@ -69,12 +69,81 @@ def _install_workspace_deps(root: Path, *, verbose: bool = False) -> None:
         raise click.ClickException(str(exc)) from exc
 
 
+def _build_conflict_hint(conflicts: list[SyncAction]) -> str:
+    for conflict in conflicts:
+        parts = conflict.relative_path.parts
+        if len(parts) >= 4 and parts[0] == "products":
+            product_id = f"{parts[1]}/{parts[2]}"
+            rel = "/".join(parts[3:])
+            return (
+                f"Run `dpf sync --force` to overwrite local edits, or "
+                f"`dpf eject {product_id} --file {rel}` (or add to `unmanagedFiles` in "
+                "data-product.yaml) to keep them."
+            )
+    return (
+        "Run `dpf sync --force` to overwrite local edits, or inspect changes with "
+        "`dpf sync --dry-run --diff`."
+    )
+
+
+def _emit_sync_conflicts(
+    root: Path,
+    conflicts: list[SyncAction],
+    *,
+    output_format: OutputFormat,
+) -> None:
+    from dpf.synthesizer import compute_unified_diff
+
+    hint = _build_conflict_hint(conflicts)
+    diffs = [
+        compute_unified_diff(root, c.relative_path, c.rendered_content)
+        for c in conflicts
+    ]
+    if output_format == "json":
+        emit_json(
+            {
+                "ok": False,
+                "dry_run": False,
+                "conflicts": [
+                    {
+                        "path": c.relative_path.as_posix(),
+                        "reason": c.conflict_reason,
+                        "diff": diff_text,
+                    }
+                    for c, diff_text in zip(conflicts, diffs, strict=True)
+                ],
+                "hint": hint,
+            }
+        )
+        return
+    if output_format == "txt":
+        emit_txt(
+            [["CONFLICT", c.relative_path.as_posix(), c.conflict_reason] for c in conflicts]
+        )
+        return
+
+    from rich.markup import escape
+
+    from dpf.ux import render_diff, render_error_panel
+
+    out = _get_console()
+    render_error_panel(
+        out,
+        f"Sync aborted: {len(conflicts)} locally modified managed file(s)",
+        [escape(f"[{c.relative_path.as_posix()}] {c.conflict_reason}") for c in conflicts],
+        hint,
+    )
+    for diff_text in diffs:
+        render_diff(out, diff_text)
+
+
 def _run_sync(
     root: Path,
     *,
     dry_run: bool = False,
     show_diff: bool = False,
     prune: bool = False,
+    force: bool = False,
     install_deps: bool = False,
     output_format: OutputFormat = "table",
 ) -> dict[SyncActionKind, int]:
@@ -117,9 +186,24 @@ def _run_sync(
             )
         raise SystemExit(EXIT_VALIDATION_ERROR)
 
-    _, specs = resolve_workspace(platform, products, root=root)
-    actions = compute_sync_plan(root, specs, prune=prune)
-    orphans = [] if prune else find_orphaned_managed_files(root, specs)
+    wir, specs = resolve_workspace(platform, products, root=root)
+    actions = compute_sync_plan(
+        root,
+        specs,
+        prune=prune,
+        force=force,
+        unmanaged_paths=wir.unmanaged_files,
+    )
+    conflicts = [a for a in actions if a.conflict]
+    if conflicts and not dry_run:
+        _emit_sync_conflicts(root, conflicts, output_format=output_format)
+        raise SystemExit(EXIT_VALIDATION_ERROR)
+
+    orphans = (
+        []
+        if prune
+        else find_orphaned_managed_files(root, specs, unmanaged_paths=wir.unmanaged_files)
+    )
     diffs: list[str] = []
     if show_diff and output_format == "table":
         diffs = [
@@ -152,6 +236,8 @@ def _run_sync(
             ],
             "orphaned_files": [o.relative_path.as_posix() for o in orphans],
         }
+        if conflicts:
+            payload["conflicts"] = [c.relative_path.as_posix() for c in conflicts]
         if install_deps:
             payload["deps_synced"] = deps_synced
         emit_json(payload)
@@ -194,6 +280,15 @@ def _run_sync(
         f"{counts[SyncActionKind.UPDATE]} updated, "
         f"{counts[SyncActionKind.UNCHANGED]} unchanged{delete_suffix}."
     )
+    if conflicts:
+        from rich.markup import escape
+
+        render_warning_panel(
+            out,
+            f"Local edits would block `dpf sync` ({len(conflicts)})",
+            [escape(f"[{c.relative_path.as_posix()}] {c.conflict_reason}") for c in conflicts],
+            _build_conflict_hint(conflicts),
+        )
     if orphans:
         render_warning_panel(
             out,
@@ -627,6 +722,11 @@ def add(
     help="Delete orphaned managed files no longer declared in manifests.",
 )
 @click.option(
+    "--force",
+    is_flag=True,
+    help="Overwrite locally modified managed files.",
+)
+@click.option(
     "--install",
     "install_deps",
     is_flag=True,
@@ -638,6 +738,7 @@ def sync(
     dry_run: bool,
     show_diff: bool,
     prune: bool,
+    force: bool,
     install_deps: bool,
     output_format: OutputFormat,
 ) -> None:
@@ -647,6 +748,7 @@ def sync(
         dry_run=dry_run,
         show_diff=show_diff,
         prune=prune,
+        force=force,
         install_deps=install_deps,
         output_format=output_format,
     )
@@ -686,9 +788,9 @@ def check(root_dir: Path, show_diff: bool, strict: bool, output_format: OutputFo
         raise click.ClickException(str(exc)) from exc
 
     violations = validate_workspace(platform, products)
-    _, specs = resolve_workspace(platform, products, root=root)
+    wir, specs = resolve_workspace(platform, products, root=root)
     drift = check_managed_drift(root, specs)
-    orphans = find_orphaned_managed_files(root, specs)
+    orphans = find_orphaned_managed_files(root, specs, unmanaged_paths=wir.unmanaged_files)
     managed_count = sum(1 for s in specs if s.ownership.value == "managed")
     ok = not violations and not drift and (not strict or not orphans)
 
@@ -741,8 +843,8 @@ def check(root_dir: Path, show_diff: bool, strict: bool, output_format: OutputFo
             out,
             f"Managed drift detected ({len(drift)})",
             [f"[{d.relative_path}] {d.reason}" for d in drift],
-            "Run `dpf sync` to restore managed files, `dpf sync --dry-run --diff` to inspect, "
-            "or `dpf eject <domain>/<name>` to opt out.",
+            "Run `dpf sync --force` to restore managed files, `dpf sync --dry-run --diff` to "
+            "inspect, or `dpf eject <domain>/<name> [--file <relpath>]` to opt out.",
         )
         if show_diff:
             for d in drift:
@@ -1065,12 +1167,26 @@ def capture_schema_cmd(product: str, root_dir: Path) -> None:
 @main.command()
 @click.argument("product")
 @click.option("--path", "root_dir", type=click.Path(path_type=Path), default=Path("."))
-def eject(product: str, root_dir: Path) -> None:
-    """Disconnect <domain>/<name> from dpf sync/check and strip managed headers."""
-    from dpf.runner import eject_product
+@click.option(
+    "--file",
+    "files",
+    multiple=True,
+    help="Opt out specific managed file(s) relative to the product directory (repeatable).",
+)
+def eject(product: str, root_dir: Path, files: tuple[str, ...]) -> None:
+    """Disconnect <domain>/<name> (or specific files via --file) from dpf sync/check."""
+    from dpf.runner import eject_product, eject_product_files
 
     root = root_dir.resolve()
     try:
+        if files:
+            opted_out, stripped = eject_product_files(root, product, files)
+            _get_console().print(
+                f"[yellow]Ejected file(s)[/yellow] from {product}: "
+                f"{', '.join(opted_out)} (stripped {len(stripped)} managed header(s); "
+                "added to unmanagedFiles in data-product.yaml)."
+            )
+            return
         stripped = eject_product(root, product)
     except Exception as exc:
         raise click.ClickException(str(exc)) from exc
@@ -1470,7 +1586,6 @@ def _finish_lifecycle_mutation(
 
     from dpf.engine import resolve_workspace
     from dpf.synthesizer import (
-        SyncAction,
         SyncActionKind,
         apply_sync_plan,
         compute_sync_plan,
@@ -1485,9 +1600,22 @@ def _finish_lifecycle_mutation(
     deps_synced = False
 
     if do_sync:
-        _, specs = resolve_workspace(result.platform, result.candidate_products, root=root)
-        actions = compute_sync_plan(root, specs, prune=prune)
-        orphans = [] if prune else find_orphaned_managed_files(root, specs)
+        wir, specs = resolve_workspace(result.platform, result.candidate_products, root=root)
+        actions = compute_sync_plan(
+            root,
+            specs,
+            prune=prune,
+            unmanaged_paths=wir.unmanaged_files,
+        )
+        conflicts = [a for a in actions if a.conflict]
+        if conflicts and not result.dry_run:
+            _emit_sync_conflicts(root, conflicts, output_format=output_format)
+            raise SystemExit(EXIT_VALIDATION_ERROR)
+        orphans = (
+            []
+            if prune
+            else find_orphaned_managed_files(root, specs, unmanaged_paths=wir.unmanaged_files)
+        )
         if show_diff and output_format == "table":
             diffs = [
                 compute_unified_diff(root, action.relative_path, action.rendered_content)

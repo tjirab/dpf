@@ -139,6 +139,7 @@ Synthesize `[MANAGED]` files and create missing `[SCAFFOLD]` files across the mo
 | `--dry-run` | `False` | Preview file actions (`create`, `update`, `unchanged`, `delete`) without writing. |
 | `--diff` | `False` | Display colorized unified diffs for changed files. |
 | `--prune` | `False` | Delete orphaned `[MANAGED]` files no longer declared in manifests. |
+| `--force` | `False` | Overwrite locally modified `[MANAGED]` files. |
 | `--install` | `False` | Run `uv sync` after syncing files (ignored with `--dry-run`). |
 
 ---
@@ -204,7 +205,12 @@ Introspect DuckDB `raw_<domain>_<name>` tables in `local_data/warehouse.duckdb`,
 
 ### `dpf eject PRODUCT`
 
-Strip `# DO NOT EDIT - Managed by dpf ...` / `-- DO NOT EDIT ...` headers under `products/<domain>/<name>/` and its per-product GitHub workflow, set `managed: false` in `data-product.yaml`, and re-sync the workspace. Accepts `--path`.
+Disconnect `<domain>/<name>` (or specific managed files via `--file`) from `dpf sync` and `dpf check`. Without `--file`, strips `# DO NOT EDIT - Managed by dpf ...` / `-- DO NOT EDIT ...` headers under `products/<domain>/<name>/` and its per-product GitHub workflow, sets `managed: false` in `data-product.yaml`, and re-syncs the workspace.
+
+| Option | Default | Description |
+| :--- | :--- | :--- |
+| `--path PATH` | `.` | Monorepo root directory. |
+| `--file TEXT` | `()` | Opt out specific `[MANAGED]` file(s) relative to the product directory, adding them to `unmanagedFiles` and stripping their managed headers (repeatable). |
 
 ---
 

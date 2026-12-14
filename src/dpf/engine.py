@@ -118,6 +118,7 @@ def resolve_workspace(
 
     product_irs_by_id: dict[str, ProductIR] = {}
     all_files: list[FileSpec] = []
+    all_unmanaged_paths: set[Path] = set()
 
     # Pass 1: resolve upstream products before downstream consumers and populate ProductIRs
     for loaded in _order_products_by_consumes(products):
@@ -129,18 +130,36 @@ def resolve_workspace(
             consumed_marts=_resolve_consumed_marts(loaded, product_irs_by_id),
         )
         if loaded.manifest.managed:
+            unmanaged_paths = {loaded.path / rel for rel in loaded.manifest.unmanaged_files}
+            all_unmanaged_paths.update(unmanaged_paths)
             for provider in p_providers:
-                emitted = provider.resolve(platform, pir)
+                emitted = [
+                    spec
+                    for spec in provider.resolve(platform, pir)
+                    if spec.relative_path not in unmanaged_paths
+                ]
                 pir.files.extend(emitted)
                 all_files.extend(emitted)
+            for dep in loaded.manifest.dependencies:
+                if dep not in pir.dependencies:
+                    pir.dependencies.append(dep)
+                    pir.custom_dependencies.append(dep)
         product_irs_by_id[loaded.manifest.qualified_id] = pir
 
     product_irs = [product_irs_by_id[p.manifest.qualified_id] for p in products]
 
     # Pass 2: resolve horizontal workspace providers across all ProductIRs
-    wir = WorkspaceIR(platform=platform, products=product_irs)
+    wir = WorkspaceIR(
+        platform=platform,
+        products=product_irs,
+        unmanaged_files=all_unmanaged_paths,
+    )
     for w_provider in w_providers:
-        emitted = w_provider.resolve(wir)
+        emitted = [
+            spec
+            for spec in w_provider.resolve(wir)
+            if spec.relative_path not in all_unmanaged_paths
+        ]
         wir.files.extend(emitted)
         all_files.extend(emitted)
 

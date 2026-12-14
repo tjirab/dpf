@@ -7,6 +7,12 @@ dependencies = [
 {% for dep in dependencies %}
     "{{ dep }}",
 {% endfor %}
+{% if custom_dependencies %}
+    # Custom product dependencies
+{% for dep in custom_dependencies %}
+    "{{ dep }}",
+{% endfor %}
+{% endif %}
 ]
 {% if prod_deps %}
 

@@ -510,7 +510,7 @@ def collect_debug_report(
     violations = validate_workspace(platform, products)
     wir, specs = resolve_workspace(platform, products, root=root)
     drift_issues = check_managed_drift(root, specs)
-    orphans = find_orphaned_managed_files(root, specs)
+    orphans = find_orphaned_managed_files(root, specs, unmanaged_paths=wir.unmanaged_files)
     plugins = list_registered_providers()
 
     checks.append(

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Literal
 
 import yaml
@@ -25,6 +25,20 @@ def parse_consume_ref(ref: str) -> tuple[str, str]:
         )
     domain, name, mart = match.groups()
     return f"{domain}/{name}", mart
+
+
+def normalize_unmanaged_file(path_str: str) -> str:
+    """Validate and normalize a product-relative unmanaged file path."""
+    cleaned = path_str.strip().replace("\\", "/")
+    if not cleaned:
+        raise ValueError("unmanagedFiles entries cannot be empty")
+    parsed = PurePosixPath(cleaned)
+    if parsed.is_absolute() or ".." in parsed.parts or parsed.as_posix() in ("", "."):
+        raise ValueError(
+            f"Invalid unmanagedFiles path '{path_str}': "
+            "must be a relative path inside the product directory"
+        )
+    return parsed.as_posix()
 
 
 class _StrictModel(BaseModel):
@@ -238,9 +252,38 @@ class DataProduct(_StrictModel):
     )
     kind: Literal["DataProduct"] = "DataProduct"
     managed: bool = True
+    unmanaged_files: list[str] = Field(default_factory=list, alias="unmanagedFiles")
     metadata: ProductMetadata
     consumes: list[str] = Field(default_factory=list)
+    dependencies: list[str] = Field(default_factory=list)
     capabilities: ProductCapabilities
+
+    @field_validator("unmanaged_files")
+    @classmethod
+    def _validate_unmanaged_files(cls, value: list[str]) -> list[str]:
+        normalized: list[str] = []
+        for entry in value:
+            norm = normalize_unmanaged_file(entry)
+            if norm not in normalized:
+                normalized.append(norm)
+        return normalized
+
+    @field_validator("dependencies")
+    @classmethod
+    def _validate_dependencies(cls, value: list[str]) -> list[str]:
+        cleaned_deps: list[str] = []
+        for entry in value:
+            dep = entry.strip()
+            if not dep:
+                raise ValueError("dependencies entries cannot be empty")
+            if '"' in dep or "\n" in dep or "\r" in dep:
+                raise ValueError(
+                    f"Invalid dependency '{entry}': "
+                    "must be a single-line PEP 508 specifier without quotes"
+                )
+            if dep not in cleaned_deps:
+                cleaned_deps.append(dep)
+        return cleaned_deps
 
     @field_validator("consumes")
     @classmethod

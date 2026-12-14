@@ -52,6 +52,20 @@ class SyncAction:
     ownership: FileOwnership
     kind: SyncActionKind
     rendered_content: str
+    conflict: bool = False
+    conflict_reason: str = ""
+
+
+class SyncConflictError(RuntimeError):
+    """Raised when sync would overwrite locally modified managed files without force=True."""
+
+    def __init__(self, conflicts: list[SyncAction]) -> None:
+        self.conflicts = list(conflicts)
+        paths = ", ".join(c.relative_path.as_posix() for c in self.conflicts)
+        super().__init__(
+            f"Refusing to overwrite {len(self.conflicts)} locally modified managed file(s) "
+            f"({paths}). Pass `--force` to overwrite or `dpf eject --file` to keep local edits."
+        )
 
 
 @dataclass(frozen=True)
@@ -120,12 +134,31 @@ def _read_managed_header(file_path: Path) -> re.Match[str] | None:
     return _HEADER_RE.match(first_line)
 
 
-def find_orphaned_managed_files(root: Path, specs: list[FileSpec]) -> list[OrphanedFile]:
+def _local_edit_reason(content: str) -> str | None:
+    """Return a conflict reason when an existing managed file was locally modified."""
+    match = _HEADER_RE.match(content)
+    if not match:
+        return "Missing dpf managed header (file was modified or overwritten)"
+    recorded_hash = _header_digest(match)
+    actual_body = content[match.end() :]
+    if _compute_sha256(actual_body) != recorded_hash:
+        return "Managed file was manually edited (checksum mismatch)"
+    return None
+
+
+def find_orphaned_managed_files(
+    root: Path,
+    specs: list[FileSpec],
+    *,
+    unmanaged_paths: set[Path] | None = None,
+) -> list[OrphanedFile]:
     """Find files on disk carrying the dpf managed header that are absent from specs."""
     if not root.is_dir():
         return []
 
     desired_paths = {spec.relative_path for spec in specs}
+    if unmanaged_paths:
+        desired_paths |= unmanaged_paths
     orphans: list[OrphanedFile] = []
 
     for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
@@ -177,7 +210,12 @@ def _prune_empty_parents(directory: Path, *, stop_at: Path) -> None:
 
 
 def compute_sync_plan(
-    root: Path, specs: list[FileSpec], *, prune: bool = False
+    root: Path,
+    specs: list[FileSpec],
+    *,
+    prune: bool = False,
+    force: bool = False,
+    unmanaged_paths: set[Path] | None = None,
 ) -> list[SyncAction]:
     """Compute idempotent file operations comparing desired specs against disk."""
     seen: dict[Path, FileSpec] = {}
@@ -201,11 +239,24 @@ def compute_sync_plan(
             continue
 
         existing = target.read_text(encoding="utf-8")
-        kind = SyncActionKind.UNCHANGED if existing == rendered else SyncActionKind.UPDATE
-        actions.append(SyncAction(rel_path, spec.ownership, kind, rendered))
+        if existing == rendered:
+            actions.append(SyncAction(rel_path, spec.ownership, SyncActionKind.UNCHANGED, rendered))
+            continue
+
+        reason = "" if force else (_local_edit_reason(existing) or "")
+        actions.append(
+            SyncAction(
+                rel_path,
+                spec.ownership,
+                SyncActionKind.UPDATE,
+                rendered,
+                conflict=bool(reason),
+                conflict_reason=reason,
+            )
+        )
 
     if prune:
-        for orphan in find_orphaned_managed_files(root, specs):
+        for orphan in find_orphaned_managed_files(root, specs, unmanaged_paths=unmanaged_paths):
             actions.append(
                 SyncAction(orphan.relative_path, FileOwnership.MANAGED, SyncActionKind.DELETE, "")
             )
@@ -217,6 +268,11 @@ def apply_sync_plan(
     root: Path, actions: list[SyncAction], *, dry_run: bool = False
 ) -> dict[SyncActionKind, int]:
     """Apply sync actions to disk unless dry_run=True; return counts per action kind."""
+    if not dry_run:
+        conflicts = [a for a in actions if a.conflict]
+        if conflicts:
+            raise SyncConflictError(conflicts)
+
     counts = {
         SyncActionKind.CREATE: 0,
         SyncActionKind.UPDATE: 0,
@@ -274,7 +330,7 @@ def check_managed_drift(root: Path, specs: list[FileSpec]) -> list[DriftIssue]:
             issues.append(
                 DriftIssue(
                     spec.relative_path,
-                    "Managed file was manually edited (checksum mismatch; run `dpf sync`)",
+                    "Managed file was manually edited (checksum mismatch; run `dpf sync --force`)",
                     expected,
                 )
             )
