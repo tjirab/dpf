@@ -38,6 +38,11 @@ github_actions = "dpf.providers.workspace:GitHubActionsWorkspaceProvider"
 codeowners = "dpf.providers.workspace:CodeownersWorkspaceProvider"
 dagster = "dpf.providers.extensions:DagsterWorkspaceProvider"
 catalog = "dpf.providers.extensions:CatalogWorkspaceProvider"
+tff = "dpf.providers.extensions:TffWorkspaceProvider"
+
+[project.entry-points."dpf.policies"]
+capability_fitness = "dpf.policy:CapabilityFitnessPolicyRule"
+mesh_fitness = "dpf.policy:MeshFitnessPolicyRule"
 
 [build-system]
 requires = ["hatchling"]
@@ -52,6 +57,11 @@ dev = [
     "pytest>=8.0.0",
     "pytest-cov>=5.0.0",
     "ruff>=0.8.0",
+]
+docs = [
+    "mkdocs>=1.6.0",
+    "mkdocs-material>=9.5.0",
+    "mkdocstrings[python]>=1.0.7",
 ]
 
 [tool.ruff]

@@ -1,4 +1,14 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/dpf.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/dpf-light.svg">
+    <img src="assets/dpf-light.svg" alt="dpf logo" width="160">
+  </picture>
+</p>
+
 # Data Product Factory (`dpf`)
+
+[![Documentation Status](https://readthedocs.org/projects/dpf/badge/?version=latest)](https://dpf.readthedocs.io/en/latest/?badge=latest)
 
 An open-source, **Projen-style Data Product Factory** for Data Platform Teams.
 
@@ -83,7 +93,8 @@ Run `make uninstall` (or `dpf upgrade --force`) when you want to switch back to 
 `dpf` uses a **two-pass compilation pipeline** (`ProductIR` -> `WorkspaceIR`) extensible via Python `entry_points`:
 
 - **Product providers** (Pass 1): `dpf.providers.ingestion`, `dpf.providers.transformation`, `dpf.providers.export`, `dpf.providers.bi`, `dpf.providers.api`
-- **Horizontal workspace providers** (Pass 2): `dpf.workspace.providers`
+- **Horizontal workspace providers** (Pass 2): `dpf.workspace.providers` (includes `tff` for Transformation Fitness Functions)
+- **Workspace policy & fitness rules**: `dpf.policies` (`capability_fitness`, `mesh_fitness`, plus custom rules)
 
 ```toml
 # In an external plugin package's pyproject.toml
@@ -95,5 +106,6 @@ datahub = "my_dpf_plugin:DataHubCatalogProvider"
 
 ## Documentation
 
+- **[Read the Docs (dpf.readthedocs.io)](https://dpf.readthedocs.io/)** — Full documentation, provider guides, CLI reference, and API docs.
 - [docs/workflows.md](docs/workflows.md) — Plain-language IR overview, `[MANAGED]` vs `[SCAFFOLD]` ownership matrix, end-to-end capability glue flow, and Platform / Domain Engineer workflows.
 - [docs/architecture.md](docs/architecture.md) — Compiler architecture, manifest schemas, two-pass IR engine, drift detection, and CI integration.

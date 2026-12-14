@@ -1,0 +1,141 @@
+/* Color palette based on Coolors palette:
+   Dark Licorice: #1a090d
+   Deep Plum:     #4a314d
+   Muted Slate:   #6b6570
+   Sage Green:    #a8ba9a
+   Mint Green:    #ace894
+*/
+
+:root {
+  --md-primary-fg-color: #4a314d;
+  --md-primary-fg-color--light: #5c3f60;
+  --md-primary-fg-color--dark: #38243b;
+  --md-primary-bg-color: #f7f8f5;
+  --md-primary-bg-color--light: #ffffff;
+  --md-accent-fg-color: #3b6932;
+  --md-accent-fg-color--transparent: rgba(172, 232, 148, 0.22);
+  --md-accent-bg-color: #f7f8f5;
+}
+
+/* Typography: Playfair Display for h1 titles, keep header logo crisp */
+.md-typeset h1 {
+  font-family: "Playfair Display", Georgia, "Times New Roman", serif;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.md-header__button.md-logo img,
+.md-header__button.md-logo svg {
+  height: 1.8rem;
+  width: auto;
+}
+
+/* Light Theme */
+[data-md-color-scheme="default"] {
+  /* Header & Navigation */
+  --md-primary-fg-color: #4a314d;
+  --md-primary-fg-color--light: #5c3f60;
+  --md-primary-fg-color--dark: #38243b;
+  --md-primary-bg-color: #f7f8f5;
+  --md-primary-bg-color--light: #ffffff;
+
+  /* Accents & Links */
+  --md-accent-fg-color: #3b6932;
+  --md-accent-fg-color--transparent: rgba(172, 232, 148, 0.22);
+  --md-accent-bg-color: #f7f8f5;
+  --md-typeset-a-color: #4a314d;
+  --md-typeset-mark-color: rgba(172, 232, 148, 0.35);
+
+  /* Page background & text */
+  --md-default-bg-color: #f7f8f5;
+  --md-default-bg-color--light: #eef0eb;
+  --md-default-bg-color--lighter: #e5e8e1;
+  --md-default-bg-color--lightest: #d8ddd3;
+
+  --md-default-fg-color: #1a090d;
+  --md-default-fg-color--light: #4a314d;
+  --md-default-fg-color--lighter: #6b6570;
+  --md-default-fg-color--lightest: #9c95a3;
+
+  /* Code blocks */
+  --md-code-bg-color: #eff1ec;
+  --md-code-bg-color--light: #e6eae3;
+  --md-code-bg-color--lighter: #dce1d8;
+  --md-code-fg-color: #1a090d;
+  --md-code-hl-color: #a8ba9a;
+  --md-code-hl-color--light: rgba(168, 186, 154, 0.18);
+  --md-code-hl-keyword-color: #4a314d;
+  --md-code-hl-function-color: #345c30;
+  --md-code-hl-string-color: #3f6b36;
+  --md-code-hl-number-color: #7d3c66;
+  --md-code-hl-comment-color: #6b6570;
+
+  /* Admonitions & Tables */
+  --md-admonition-bg-color: #f0f2ed;
+  --md-admonition-fg-color: #1a090d;
+  --md-typeset-table-color: rgba(26, 9, 13, 0.1);
+  --md-typeset-table-color--light: rgba(26, 9, 13, 0.03);
+
+  /* Footer */
+  --md-footer-bg-color: #1a090d;
+  --md-footer-bg-color--dark: #120609;
+}
+
+[data-md-color-scheme="default"] .md-typeset h1 {
+  color: #1a090d;
+}
+
+/* Dark Theme */
+[data-md-color-scheme="slate"] {
+  /* Header & Navigation */
+  --md-primary-fg-color: #1a090d;
+  --md-primary-fg-color--light: #2c1a28;
+  --md-primary-fg-color--dark: #110508;
+  --md-primary-bg-color: #eef1ec;
+  --md-primary-bg-color--light: #ffffff;
+
+  /* Accents & Links */
+  --md-accent-fg-color: #ace894;
+  --md-accent-fg-color--transparent: rgba(172, 232, 148, 0.16);
+  --md-accent-bg-color: #1a090d;
+  --md-typeset-a-color: #a8ba9a;
+  --md-typeset-mark-color: rgba(172, 232, 148, 0.22);
+
+  /* Page background & text */
+  --md-default-bg-color: #22141c;
+  --md-default-bg-color--light: #2b1b26;
+  --md-default-bg-color--lighter: #372433;
+  --md-default-bg-color--lightest: #4a314d;
+
+  --md-default-fg-color: #eef1ec;
+  --md-default-fg-color--light: #c8c4cc;
+  --md-default-fg-color--lighter: #9c95a3;
+  --md-default-fg-color--lightest: #6b6570;
+
+  /* Code blocks */
+  --md-code-bg-color: #16090d;
+  --md-code-bg-color--light: #1e0e14;
+  --md-code-bg-color--lighter: #2a1824;
+  --md-code-fg-color: #eef1ec;
+  --md-code-hl-color: #a8ba9a;
+  --md-code-hl-color--light: rgba(168, 186, 154, 0.18);
+  --md-code-hl-keyword-color: #cca3d4;
+  --md-code-hl-function-color: #a8ba9a;
+  --md-code-hl-string-color: #ace894;
+  --md-code-hl-number-color: #e0b0c8;
+  --md-code-hl-comment-color: #8f8995;
+
+  /* Admonitions & Tables */
+  --md-admonition-bg-color: #2b1b26;
+  --md-admonition-fg-color: #eef1ec;
+  --md-typeset-table-color: rgba(168, 186, 154, 0.16);
+  --md-typeset-table-color--light: rgba(168, 186, 154, 0.05);
+
+  /* Footer */
+  --md-footer-bg-color: #14070a;
+  --md-footer-bg-color--dark: #0d0406;
+}
+
+[data-md-color-scheme="slate"] .md-typeset h1 {
+  color: #eef1ec;
+}

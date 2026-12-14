@@ -1,0 +1,88 @@
+site_name: dpf
+site_description: Data Product Factory — compile declarative platform guardrails and data-product specs into native, ejectable dlt, SQLMesh, dbt-core, DuckDB, Streamlit, FastAPI, uv, and GitHub Actions monorepos.
+site_url: https://dpf.readthedocs.io/
+repo_url: https://github.com/tjirab/dpf
+repo_name: tjirab/dpf
+
+theme:
+  name: material
+  logo: assets/dpf.svg
+  favicon: assets/favicon.svg
+  palette:
+    - scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.instant
+    - navigation.tracking
+    - navigation.sections
+    - navigation.expand
+    - content.code.copy
+    - search.suggest
+    - search.highlight
+
+extra_css:
+  - https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700&display=swap
+  - stylesheets/extra.css
+
+markdown_extensions:
+  - admonition
+  - pymdownx.details
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets
+  - pymdownx.tabbed:
+      alternate_style: true
+  - tables
+  - attr_list
+
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [src]
+          options:
+            show_root_heading: true
+            show_source: true
+            heading_level: 2
+
+nav:
+  - Home: index.md
+  - Quickstart: quickstart.md
+  - Workflows & Ownership: workflows.md
+  - Capabilities & Providers:
+      - Ingestion (dlt): providers/ingestion.md
+      - Transformation (SQLMesh & dbt): providers/transformation.md
+      - Export (dlt & rETL): providers/export.md
+      - BI & Consumption (Streamlit): providers/bi.md
+      - API Serving (FastAPI): providers/api.md
+      - Workspace & Extensions: providers/workspace.md
+  - Reference:
+      - CLI Commands: cli.md
+      - Manifest Configuration: configuration.md
+      - Architecture: architecture.md
+  - API Reference:
+      - Models & Loaders: api/models.md
+      - IR & Compilation Engine: api/ir_and_engine.md
+      - Plugins, Policy & Synthesizer: api/plugins_and_synthesizer.md
+  - Guides:
+      - Extending dpf (Plugins): guides/extending.md
+      - Cross-Product Lineage & Catalog: guides/cross_product_lineage.md
+      - CI/CD & Production Engines: guides/ci_cd.md
+  - Contributing: contributing.md

@@ -1,0 +1,9 @@
+provider: {{ provider }}
+layers:
+  order:
+    - staging
+    - intermediate
+    - marts
+checks:
+  layer_integrity:
+    enabled: true

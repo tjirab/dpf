@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from dpf.ir import ProductCapabilityProvider, WorkspaceCapabilityProvider
+    from dpf.policy import PolicyRule
 
 INGESTION_GROUP = "dpf.providers.ingestion"
 TRANSFORMATION_GROUP = "dpf.providers.transformation"
@@ -17,6 +18,7 @@ EXPORT_GROUP = "dpf.providers.export"
 BI_GROUP = "dpf.providers.bi"
 API_GROUP = "dpf.providers.api"
 WORKSPACE_GROUP = "dpf.workspace.providers"
+POLICY_GROUP = "dpf.policies"
 
 PRODUCT_GROUPS = (INGESTION_GROUP, TRANSFORMATION_GROUP, EXPORT_GROUP, BI_GROUP, API_GROUP)
 
@@ -37,6 +39,12 @@ _BUILTIN_WORKSPACE_SPECS: tuple[tuple[str, str, str], ...] = (
     ("codeowners", "dpf.providers.workspace", "CodeownersWorkspaceProvider"),
     ("dagster", "dpf.providers.extensions", "DagsterWorkspaceProvider"),
     ("catalog", "dpf.providers.extensions", "CatalogWorkspaceProvider"),
+    ("tff", "dpf.providers.extensions", "TffWorkspaceProvider"),
+)
+
+_BUILTIN_POLICY_SPECS: tuple[tuple[str, str, str], ...] = (
+    ("capability_fitness", "dpf.policy", "CapabilityFitnessPolicyRule"),
+    ("mesh_fitness", "dpf.policy", "MeshFitnessPolicyRule"),
 )
 
 
@@ -62,6 +70,10 @@ def _builtin_product_providers() -> dict[str, list[ProductCapabilityProvider]]:
 
 def _builtin_workspace_providers() -> list[WorkspaceCapabilityProvider]:
     return [_instantiate_provider(mod, cls) for _, mod, cls in _BUILTIN_WORKSPACE_SPECS]
+
+
+def _builtin_policy_rules() -> list[PolicyRule]:
+    return [_instantiate_provider(mod, cls) for _, mod, cls in _BUILTIN_POLICY_SPECS]
 
 
 def _load_group_plugins(group: str) -> list[tuple[object, str]]:
@@ -98,6 +110,15 @@ def load_workspace_providers() -> list[WorkspaceCapabilityProvider]:
     return list(by_name.values())
 
 
+def load_policy_rules() -> list[PolicyRule]:
+    """Load ordered workspace policy/fitness rules (builtins + entry_points)."""
+    by_name: dict[str, PolicyRule] = {r.name: r for r in _builtin_policy_rules()}
+    for plugin, _ in _load_group_plugins(POLICY_GROUP):
+        rule: PolicyRule = plugin  # type: ignore[assignment]
+        by_name[rule.name] = rule
+    return list(by_name.values())
+
+
 def _list_group_sources(group: str, builtin_names: Iterable[str]) -> dict[str, str]:
     sources: dict[str, str] = {name: "builtin" for name in builtin_names}
     for ep in metadata.entry_points(group=group):
@@ -130,5 +151,13 @@ def list_registered_providers() -> list[DiscoveredPlugin]:
     items.extend(
         DiscoveredPlugin(group=WORKSPACE_GROUP, name=name, source=src)
         for name, src in ws_sources.items()
+    )
+
+    policy_sources = _list_group_sources(
+        POLICY_GROUP, (name for name, _, _ in _BUILTIN_POLICY_SPECS)
+    )
+    items.extend(
+        DiscoveredPlugin(group=POLICY_GROUP, name=name, source=src)
+        for name, src in policy_sources.items()
     )
     return items
