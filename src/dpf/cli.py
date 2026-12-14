@@ -5,8 +5,9 @@ from __future__ import annotations
 import functools
 import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 import click
 
@@ -24,6 +25,8 @@ from dpf.ux import (
 if TYPE_CHECKING:
     from rich.console import Console
 
+    from dpf.lifecycle import LifecycleError, MutationResult
+    from dpf.models import LoadedProduct, PlatformConfig
     from dpf.synthesizer import SyncActionKind
 
 _PRODUCT_ARG_RE = re.compile(r"^([a-z][a-z0-9_]*)/([a-z][a-z0-9_]*)$")
@@ -378,6 +381,18 @@ def init(
     help="Transformation engine (defaults to platform.yaml providers.transformation.default).",
 )
 @click.option("--export/--no-export", "with_export", default=True, show_default=True)
+@click.option("--bi/--no-bi", "with_bi", default=False, show_default=True)
+@click.option("--bi-title", default=None, help="Optional BI dashboard title.")
+@click.option("--bi-port", default=8501, show_default=True, type=int, help="BI dashboard port.")
+@click.option("--api/--no-api", "with_api", default=False, show_default=True)
+@click.option("--api-title", default=None, help="Optional FastAPI title.")
+@click.option("--api-port", default=8000, show_default=True, type=int, help="API server port.")
+@click.option(
+    "--consume",
+    "consumes",
+    multiple=True,
+    help="Upstream mart to consume (<domain>/<name>.<mart>).",
+)
 @click.option("--sync/--no-sync", "do_sync", default=True, show_default=True)
 @click.option(
     "--install/--no-install",
@@ -399,6 +414,13 @@ def add(
     transform: bool,
     transform_engine: str | None,
     with_export: bool,
+    with_bi: bool,
+    bi_title: str | None,
+    bi_port: int,
+    with_api: bool,
+    api_title: str | None,
+    api_port: int,
+    consumes: tuple[str, ...],
     do_sync: bool,
     install_deps: bool | None,
     interactive: bool | None,
@@ -407,23 +429,40 @@ def add(
     import shutil
 
     import yaml
+    from pydantic import ValidationError
 
-    from dpf.models import load_platform_config
-    from dpf.ux import normalize_transform_engine, prompt_add_options
+    from dpf.lifecycle import (
+        build_api_dict,
+        build_bi_dict,
+        build_export_dict,
+        build_export_target_dict,
+        build_ingestion_dict,
+        build_mart_dict,
+        build_transformation_dict,
+        discover_available_upstream_marts,
+    )
+    from dpf.models import DataProduct, LoadedProduct, discover_products, load_platform_config
+    from dpf.policy import validate_workspace
+    from dpf.ux import normalize_transform_engine, prompt_add_options, render_error_panel
 
     source_type = "custom"
     source_name: str | None = None
     resources: list[str] | None = None
     schedule: str | None = "0 * * * *"
     chosen_tags = list(tags)
+    chosen_consumes = list(consumes)
 
     root = root_dir.resolve()
     allowed_transforms = ["sqlmesh"]
     default_transform = "sqlmesh"
+    existing_products: list[LoadedProduct] = []
+    available_consumes: list[str] = []
     try:
         platform = load_platform_config(root)
         allowed_transforms = list(platform.providers.transformation.allowed)
         default_transform = platform.providers.transformation.default
+        existing_products = discover_products(root)
+        available_consumes = discover_available_upstream_marts(existing_products)
     except FileNotFoundError:
         platform = None
 
@@ -445,6 +484,10 @@ def add(
             ingest,
             transform,
             with_export,
+            bi=with_bi,
+            api=with_api,
+            consumes=consumes,
+            available_consumes=available_consumes,
             allowed_transforms=allowed_transforms,
             default_transform=chosen_transform_provider,
         )
@@ -459,19 +502,22 @@ def add(
         transform = opts["transform"]
         chosen_transform_provider = opts["transform_provider"]
         with_export = opts["export"]
+        with_bi = opts["bi"]
+        with_api = opts["api"]
+        chosen_consumes = opts["consumes"]
 
     assert product is not None
     match = _PRODUCT_ARG_RE.match(product)
     if not match:
         raise click.ClickException("Product must match '<domain>/<name>' (lowercase snake_case).")
     domain, name = match.groups()
-    if not any([ingest, transform, with_export]):
+    if not any([ingest, transform, with_export, with_bi, with_api]):
         raise click.ClickException(
-            "Select at least one capability (--ingest/--transform/--export)."
+            "Select at least one capability (--ingest/--transform/--export/--bi/--api)."
         )
 
     if platform is None:
-        load_platform_config(root)
+        platform = load_platform_config(root)
 
     product_dir = root / "products" / domain / name
     manifest_path = product_dir / "data-product.yaml"
@@ -480,51 +526,39 @@ def add(
 
     capabilities: dict[str, Any] = {}
     if ingest:
-        ing_cfg: dict[str, Any] = {
-            "provider": "dlt",
-            "source": {
-                "type": source_type,
-                "name": source_name or f"{domain}_{name}_source",
-                "resources": resources or [name],
-                "writeDisposition": "merge",
-                "primaryKey": "id",
-            },
-        }
-        if schedule:
-            ing_cfg["schedule"] = schedule
-        capabilities["ingestion"] = ing_cfg
+        capabilities["ingestion"] = build_ingestion_dict(
+            provider=platform.providers.ingestion.default,
+            source_type=source_type,
+            source_name=source_name or f"{domain}_{name}_source",
+            resources=resources or [name],
+            schedule=schedule,
+        )
     if transform:
         mart_name = f"mart_{name}"
-        transform_cfg: dict[str, Any] = {
-            "provider": chosen_transform_provider,
-            "marts": [
-                {
-                    "name": mart_name,
-                    "contract": {
-                        "uniqueKey": ["id"],
-                        "notNull": ["id"],
-                    },
-                }
-            ],
-        }
-        if chosen_transform_provider == "sqlmesh":
-            transform_cfg["dialect"] = "duckdb"
-        capabilities["transformation"] = transform_cfg
+        capabilities["transformation"] = build_transformation_dict(
+            provider=chosen_transform_provider,
+            marts=[build_mart_dict(mart_name)],
+        )
     if with_export:
         mart_name = f"mart_{name}"
-        capabilities["export"] = {
-            "provider": "dlt",
-            "targets": [
-                {
-                    "name": f"{domain}-{name}-export",
-                    "fromMart": mart_name,
-                    "destination": "filesystem",
-                    "format": "parquet",
-                }
-            ],
-        }
+        capabilities["export"] = build_export_dict(
+            provider=platform.providers.export.default,
+            targets=[build_export_target_dict(f"{domain}-{name}-export", from_mart=mart_name)],
+        )
+    if with_bi:
+        capabilities["bi"] = build_bi_dict(
+            provider=platform.providers.bi.default,
+            title=bi_title,
+            port=bi_port,
+        )
+    if with_api:
+        capabilities["api"] = build_api_dict(
+            provider=platform.providers.api.default,
+            title=api_title,
+            port=api_port,
+        )
 
-    manifest_data = {
+    manifest_data: dict[str, Any] = {
         "apiVersion": "dpf.dev/v1alpha1",
         "kind": "DataProduct",
         "metadata": {
@@ -535,6 +569,28 @@ def add(
         },
         "capabilities": capabilities,
     }
+    if chosen_consumes:
+        manifest_data["consumes"] = chosen_consumes
+
+    try:
+        candidate = DataProduct.model_validate(manifest_data)
+    except (ValidationError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    candidate_products = [
+        *existing_products,
+        LoadedProduct(manifest=candidate, path=Path("products") / domain / name),
+    ]
+    violations = validate_workspace(platform, candidate_products)
+    if violations:
+        render_error_panel(
+            _get_console(),
+            "Policy validation failed",
+            [f"[{v.scope}] {v.message}" for v in violations],
+            "Adjust options or platform.yaml and re-run `dpf add`.",
+        )
+        raise SystemExit(EXIT_VALIDATION_ERROR)
+
     product_dir.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(yaml.safe_dump(manifest_data, sort_keys=False), encoding="utf-8")
     out = _get_console()
@@ -1317,3 +1373,1335 @@ def completion(shell: str) -> None:
     assert comp_cls is not None
     comp = comp_cls(main, {}, "dpf", "_DPF_COMPLETE")
     click.echo(comp.source())
+
+
+def _with_lifecycle_sync_options(
+    *,
+    default_prune: bool = True,
+    include_install: bool = False,
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    def _decorator(func: Callable[..., Any]) -> Callable[..., Any]:
+        wrapped = with_output_options(func)
+        if include_install:
+            wrapped = click.option(
+                "--install/--no-install",
+                "install_deps",
+                default=None,
+                help="Run `uv sync` after synthesizing workspace dependencies.",
+            )(wrapped)
+        wrapped = click.option(
+            "--prune/--no-prune",
+            default=default_prune,
+            show_default=True,
+            help="Delete orphaned managed files no longer declared in manifests.",
+        )(wrapped)
+        wrapped = click.option(
+            "--sync/--no-sync",
+            "do_sync",
+            default=True,
+            show_default=True,
+            help="Synthesize workspace files after updating the manifest.",
+        )(wrapped)
+        wrapped = click.option(
+            "--diff",
+            "show_diff",
+            is_flag=True,
+            help="Show unified diffs for manifest and synthesized files.",
+        )(wrapped)
+        wrapped = click.option(
+            "--dry-run",
+            is_flag=True,
+            help="Validate and preview changes without modifying files on disk.",
+        )(wrapped)
+        wrapped = click.option(
+            "--path",
+            "root_dir",
+            type=click.Path(path_type=Path),
+            default=Path("."),
+        )(wrapped)
+        return wrapped
+
+    return _decorator
+
+
+def _handle_lifecycle_error(exc: LifecycleError, output_format: OutputFormat) -> NoReturn:
+    if output_format == "json":
+        payload: dict[str, Any] = {"ok": False, "error": exc.message}
+        if exc.violations:
+            payload["policy_violations"] = [
+                {"scope": v.scope, "message": v.message} for v in exc.violations
+            ]
+        if exc.hint:
+            payload["hint"] = exc.hint
+        emit_json(payload)
+    elif output_format == "txt":
+        rows = (
+            [["POLICY", v.scope, v.message] for v in exc.violations]
+            if exc.violations
+            else [["ERROR", exc.message]]
+        )
+        emit_txt(rows)
+    else:
+        from dpf.ux import render_error_panel
+
+        lines = (
+            [f"[{v.scope}] {v.message}" for v in exc.violations]
+            if exc.violations
+            else exc.message.splitlines()
+        )
+        title = exc.message if exc.violations else "Lifecycle command failed"
+        render_error_panel(_get_console(), title, lines, exc.hint)
+    raise SystemExit(exc.exit_code) from exc
+
+
+def _finish_lifecycle_mutation(
+    root: Path,
+    result: MutationResult,
+    *,
+    do_sync: bool,
+    prune: bool,
+    show_diff: bool,
+    install_deps: bool | None = None,
+    interactive: bool | None = False,
+    prompt_install: bool = False,
+    output_format: OutputFormat = "table",
+) -> None:
+    import shutil
+
+    from dpf.engine import resolve_workspace
+    from dpf.synthesizer import (
+        SyncAction,
+        SyncActionKind,
+        apply_sync_plan,
+        compute_sync_plan,
+        compute_unified_diff,
+        find_orphaned_managed_files,
+    )
+
+    actions: list[SyncAction] = []
+    counts: dict[SyncActionKind, int] = {}
+    orphans = []
+    diffs: list[str] = []
+    deps_synced = False
+
+    if do_sync:
+        _, specs = resolve_workspace(result.platform, result.candidate_products, root=root)
+        actions = compute_sync_plan(root, specs, prune=prune)
+        orphans = [] if prune else find_orphaned_managed_files(root, specs)
+        if show_diff and output_format == "table":
+            diffs = [
+                compute_unified_diff(root, action.relative_path, action.rendered_content)
+                for action in actions
+                if action.kind != SyncActionKind.UNCHANGED
+            ]
+        counts = apply_sync_plan(root, actions, dry_run=result.dry_run)
+
+        if not result.dry_run:
+            if (
+                install_deps is None
+                and prompt_install
+                and should_prompt(interactive, json_output=(output_format == "json"))
+                and shutil.which("uv")
+            ):
+                from dpf.ux import Confirm
+
+                install_deps = Confirm.ask(
+                    "Install/sync workspace dependencies now with `uv sync`?",
+                    default=True,
+                )
+            if install_deps:
+                if output_format == "table":
+                    _get_console().print(
+                        "[cyan]Installing workspace dependencies[/cyan] via `uv sync`..."
+                    )
+                _install_workspace_deps(root)
+                deps_synced = True
+
+    if output_format == "json":
+        payload: dict[str, Any] = {
+            "ok": True,
+            "action": result.action,
+            "product": result.product_id,
+            "summary": result.summary,
+            "dry_run": result.dry_run,
+            "manifest_path": result.manifest_path.as_posix(),
+            "leftover_user_files": [p.as_posix() for p in result.leftover_user_files],
+        }
+        if do_sync:
+            payload["sync"] = {
+                "prune": prune,
+                "counts": {k.value: v for k, v in counts.items()},
+                "actions": [
+                    {
+                        "path": a.relative_path.as_posix(),
+                        "ownership": a.ownership.value,
+                        "action": a.kind.value,
+                    }
+                    for a in actions
+                    if a.kind != SyncActionKind.UNCHANGED
+                ],
+                "orphaned_files": [o.relative_path.as_posix() for o in orphans],
+                "deps_synced": deps_synced,
+            }
+        emit_json(payload)
+        return
+
+    if output_format == "txt":
+        rows = [["MUTATION", result.action, result.product_id, result.summary]]
+        rows.extend([["LEFTOVER", p.as_posix()] for p in result.leftover_user_files])
+        if do_sync:
+            rows.extend(
+                [
+                    [a.kind.value, a.ownership.value, a.relative_path.as_posix()]
+                    for a in actions
+                    if a.kind != SyncActionKind.UNCHANGED
+                ]
+            )
+            rows.extend([["ORPHAN", "managed", o.relative_path.as_posix()] for o in orphans])
+            rows.append(
+                [
+                    "SUMMARY",
+                    f"created={counts[SyncActionKind.CREATE]}",
+                    f"updated={counts[SyncActionKind.UPDATE]}",
+                    f"unchanged={counts[SyncActionKind.UNCHANGED]}",
+                    f"deleted={counts[SyncActionKind.DELETE]}",
+                ]
+            )
+        emit_txt(rows)
+        return
+
+    from dpf.ux import render_diff, render_sync_table, render_warning_panel
+
+    out = _get_console()
+    prefix = "[yellow](dry-run)[/yellow] " if result.dry_run else ""
+    out.print(f"{prefix}[green]✓[/green] {result.summary}")
+
+    if show_diff and result.manifest_diff:
+        render_diff(out, result.manifest_diff)
+    if do_sync:
+        render_sync_table(out, actions, dry_run=result.dry_run)
+        for diff_text in diffs:
+            render_diff(out, diff_text)
+        if orphans:
+            render_warning_panel(
+                out,
+                f"Orphaned managed files ({len(orphans)})",
+                [o.relative_path.as_posix() for o in orphans],
+                "Run `dpf sync --prune` to remove stale managed files.",
+            )
+    if result.leftover_user_files:
+        render_warning_panel(
+            out,
+            f"Preserved user-owned files ({len(result.leftover_user_files)})",
+            [p.as_posix() for p in result.leftover_user_files],
+            "These domain-owned files were intentionally preserved; delete manually if unwanted.",
+        )
+    if deps_synced:
+        out.print("  [green]✓[/green] Workspace dependencies synced.")
+
+
+def _resolve_product_arg(
+    root: Path,
+    product: str | None,
+    interactive: bool | None,
+    *,
+    output_format: OutputFormat,
+) -> str:
+    if product is not None:
+        return product
+    if not should_prompt(interactive, json_output=(output_format == "json")):
+        raise click.ClickException(
+            "Missing argument 'PRODUCT' (<domain>/<name>) in non-interactive mode."
+        )
+
+    from dpf.models import discover_products
+    from dpf.ux import SelectOption, select_one
+
+    try:
+        products = discover_products(root)
+    except (FileNotFoundError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    if not products:
+        raise click.ClickException("No data products found in workspace.")
+    return select_one(
+        "Select data product",
+        [
+            SelectOption(
+                p.manifest.qualified_id, p.manifest.qualified_id, p.manifest.metadata.owner
+            )
+            for p in products
+        ],
+        console=_get_console(),
+    )
+
+
+def _build_capability_config_from_flags(
+    capability: str,
+    *,
+    product_id: str,
+    platform: PlatformConfig,
+    existing_marts: list[str],
+    transform_engine: str | None = None,
+    mart_name: str | None = None,
+    source_type: str = "custom",
+    source_name: str | None = None,
+    resources: tuple[str, ...] = (),
+    write_disposition: str = "merge",
+    primary_key: str | None = "id",
+    no_primary_key: bool = False,
+    schedule: str | None = "0 * * * *",
+    target_name: str | None = None,
+    from_mart: str | None = None,
+    destination: str = "filesystem",
+    export_format: str = "parquet",
+    endpoint_env: str | None = None,
+    bi_title: str | None = None,
+    bi_port: int = 8501,
+    api_title: str | None = None,
+    api_port: int = 8000,
+) -> dict[str, Any]:
+    from dpf.lifecycle import (
+        build_api_dict,
+        build_bi_dict,
+        build_export_dict,
+        build_export_target_dict,
+        build_ingestion_dict,
+        build_mart_dict,
+        build_transformation_dict,
+    )
+    from dpf.ux import normalize_transform_engine
+
+    domain, name = product_id.split("/", 1)
+    if capability == "ingestion":
+        pk = None if no_primary_key else (primary_key or None)
+        return build_ingestion_dict(
+            provider=platform.providers.ingestion.default,
+            source_type=source_type,
+            source_name=source_name or f"{domain}_{name}_source",
+            resources=list(resources) if resources else [name],
+            write_disposition=write_disposition,
+            primary_key=pk,
+            schedule=schedule or None,
+        )
+    if capability == "transformation":
+        provider = (
+            normalize_transform_engine(transform_engine)
+            if transform_engine is not None
+            else platform.providers.transformation.default
+        )
+        chosen_mart = mart_name or f"mart_{name}"
+        return build_transformation_dict(
+            provider=provider,
+            marts=[build_mart_dict(chosen_mart)],
+        )
+    if capability == "export":
+        chosen_mart = from_mart or (existing_marts[0] if existing_marts else f"mart_{name}")
+        return build_export_dict(
+            provider=platform.providers.export.default,
+            targets=[
+                build_export_target_dict(
+                    target_name or f"{domain}-{name}-export",
+                    from_mart=chosen_mart,
+                    destination=destination,
+                    fmt=export_format,
+                    endpoint_env=endpoint_env,
+                )
+            ],
+        )
+    if capability == "bi":
+        return build_bi_dict(
+            provider=platform.providers.bi.default,
+            title=bi_title,
+            port=bi_port,
+        )
+    return build_api_dict(
+        provider=platform.providers.api.default,
+        title=api_title,
+        port=api_port,
+    )
+
+
+@main.command()
+@click.argument("product", required=False)
+@click.option("--owner", default=None, help="Update metadata.owner.")
+@click.option("--add-tag", "add_tags", multiple=True, help="Add metadata tag.")
+@click.option("--remove-tag", "remove_tags", multiple=True, help="Remove metadata tag.")
+@click.option(
+    "--add-capability",
+    "add_capabilities",
+    type=click.Choice(["ingestion", "transformation", "export", "bi", "api"]),
+    multiple=True,
+    help="Enable a capability on the product.",
+)
+@click.option(
+    "--remove-capability",
+    "remove_capabilities",
+    type=click.Choice(["ingestion", "transformation", "export", "bi", "api"]),
+    multiple=True,
+    help="Remove a capability from the product.",
+)
+@click.option("--add-consume", "add_consumes", multiple=True, help="Add upstream mart ref.")
+@click.option(
+    "--remove-consume",
+    "remove_consumes",
+    multiple=True,
+    help="Remove upstream mart ref.",
+)
+@click.option(
+    "--transform-engine",
+    type=click.Choice(["sqlmesh", "dbt", "dbt-core"]),
+    default=None,
+    help="Transformation engine when adding transformation.",
+)
+@click.option("--mart-name", default=None, help="Initial mart name when adding transformation.")
+@click.option("--source-type", type=click.Choice(["custom", "verified"]), default="custom")
+@click.option("--source-name", default=None)
+@click.option("--resource", "resources", multiple=True)
+@click.option(
+    "--write-disposition",
+    type=click.Choice(["merge", "append", "replace"]),
+    default="merge",
+)
+@click.option("--primary-key", default="id")
+@click.option("--no-primary-key", is_flag=True)
+@click.option("--schedule", default=None, help="Set or update ingestion cron schedule.")
+@click.option("--target-name", default=None)
+@click.option("--from-mart", default=None)
+@click.option(
+    "--destination",
+    type=click.Choice(["filesystem", "duckdb", "postgres", "s3", "gcs", "webhook", "custom"]),
+    default="filesystem",
+)
+@click.option(
+    "--format",
+    "export_format",
+    type=click.Choice(["parquet", "jsonl", "table"]),
+    default="parquet",
+)
+@click.option("--endpoint-env", default=None)
+@click.option("--bi-title", default=None, help="Set or update BI dashboard title.")
+@click.option("--bi-port", default=None, type=int, help="Set or update BI dashboard port.")
+@click.option("--api-title", default=None, help="Set or update API title.")
+@click.option("--api-port", default=None, type=int, help="Set or update API port.")
+@click.option(
+    "--interactive/--non-interactive",
+    default=None,
+    help="Force or disable interactive prompts.",
+)
+@_with_lifecycle_sync_options(default_prune=True, include_install=True)
+def update(
+    product: str | None,
+    owner: str | None,
+    add_tags: tuple[str, ...],
+    remove_tags: tuple[str, ...],
+    add_capabilities: tuple[str, ...],
+    remove_capabilities: tuple[str, ...],
+    add_consumes: tuple[str, ...],
+    remove_consumes: tuple[str, ...],
+    transform_engine: str | None,
+    mart_name: str | None,
+    source_type: str,
+    source_name: str | None,
+    resources: tuple[str, ...],
+    write_disposition: str,
+    primary_key: str | None,
+    no_primary_key: bool,
+    schedule: str | None,
+    target_name: str | None,
+    from_mart: str | None,
+    destination: str,
+    export_format: str,
+    endpoint_env: str | None,
+    bi_title: str | None,
+    bi_port: int | None,
+    api_title: str | None,
+    api_port: int | None,
+    interactive: bool | None,
+    root_dir: Path,
+    dry_run: bool,
+    show_diff: bool,
+    do_sync: bool,
+    prune: bool,
+    install_deps: bool | None,
+    output_format: OutputFormat,
+) -> None:
+    """Update metadata, capabilities, or consumed marts on an existing data product."""
+    from dpf.lifecycle import (
+        LifecycleError,
+        discover_available_upstream_marts,
+        load_workspace_and_product,
+        update_product,
+    )
+    from dpf.ux import prompt_update_options
+
+    root = root_dir.resolve()
+    product_id = _resolve_product_arg(root, product, interactive, output_format=output_format)
+
+    has_explicit_changes = any(
+        [
+            owner is not None,
+            bool(add_tags),
+            bool(remove_tags),
+            bool(add_capabilities),
+            bool(remove_capabilities),
+            bool(add_consumes),
+            bool(remove_consumes),
+            schedule is not None,
+            bi_title is not None,
+            bi_port is not None,
+            api_title is not None,
+            api_port is not None,
+        ]
+    )
+
+    try:
+        platform, products, item, _ = load_workspace_and_product(root, product_id)
+        if not has_explicit_changes:
+            if not should_prompt(interactive, json_output=(output_format == "json")):
+                raise click.ClickException(
+                    "No updates specified. Pass update flags or run interactively."
+                )
+            available = discover_available_upstream_marts(products, exclude_product_id=product_id)
+            opts = prompt_update_options(item, platform, available, console=_get_console())
+            result = update_product(
+                root,
+                product_id,
+                owner=opts["owner"],
+                set_tags=opts["set_tags"],
+                set_consumes=opts["set_consumes"],
+                add_capabilities=opts["add_capabilities"],
+                remove_capabilities=opts["remove_capabilities"],
+                dry_run=dry_run,
+            )
+            added_any = bool(opts["add_capabilities"])
+        else:
+            existing_marts = (
+                [m.name for m in item.manifest.capabilities.transformation.marts]
+                if item.manifest.capabilities.transformation
+                else []
+            )
+            add_caps_cfg: dict[str, dict[str, Any]] = {}
+            for cap in add_capabilities:
+                cfg = _build_capability_config_from_flags(
+                    cap,
+                    product_id=product_id,
+                    platform=platform,
+                    existing_marts=existing_marts,
+                    transform_engine=transform_engine,
+                    mart_name=mart_name,
+                    source_type=source_type,
+                    source_name=source_name,
+                    resources=resources,
+                    write_disposition=write_disposition,
+                    primary_key=primary_key,
+                    no_primary_key=no_primary_key,
+                    schedule=schedule if schedule is not None else "0 * * * *",
+                    target_name=target_name,
+                    from_mart=from_mart,
+                    destination=destination,
+                    export_format=export_format,
+                    endpoint_env=endpoint_env,
+                    bi_title=bi_title,
+                    bi_port=bi_port if bi_port is not None else 8501,
+                    api_title=api_title,
+                    api_port=api_port if api_port is not None else 8000,
+                )
+                add_caps_cfg[cap] = cfg
+                if cap == "transformation":
+                    existing_marts = [m["name"] for m in cfg["marts"]]
+
+            cap_updates: dict[str, dict[str, Any]] = {}
+            if schedule is not None and "ingestion" not in add_caps_cfg:
+                cap_updates["ingestion"] = {"schedule": schedule or None}
+            if (bi_title is not None or bi_port is not None) and "bi" not in add_caps_cfg:
+                bi_patch: dict[str, Any] = {}
+                if bi_title is not None:
+                    bi_patch["title"] = bi_title or None
+                if bi_port is not None:
+                    bi_patch["port"] = bi_port
+                cap_updates["bi"] = bi_patch
+            if (api_title is not None or api_port is not None) and "api" not in add_caps_cfg:
+                api_patch: dict[str, Any] = {}
+                if api_title is not None:
+                    api_patch["title"] = api_title or None
+                if api_port is not None:
+                    api_patch["port"] = api_port
+                cap_updates["api"] = api_patch
+
+            result = update_product(
+                root,
+                product_id,
+                owner=owner,
+                add_tags=list(add_tags),
+                remove_tags=list(remove_tags),
+                add_consumes=list(add_consumes),
+                remove_consumes=list(remove_consumes),
+                add_capabilities=add_caps_cfg,
+                remove_capabilities=list(remove_capabilities),
+                capability_updates=cap_updates,
+                dry_run=dry_run,
+            )
+            added_any = bool(add_caps_cfg)
+    except LifecycleError as exc:
+        _handle_lifecycle_error(exc, output_format)
+
+    _finish_lifecycle_mutation(
+        root,
+        result,
+        do_sync=do_sync,
+        prune=prune,
+        show_diff=show_diff,
+        install_deps=install_deps,
+        interactive=interactive,
+        prompt_install=added_any,
+        output_format=output_format,
+    )
+
+
+@main.group()
+def capability() -> None:
+    """Add or remove capabilities on an existing data product."""
+
+
+@capability.command("add")
+@click.argument("product")
+@click.argument(
+    "capability_name",
+    required=False,
+    type=click.Choice(["ingestion", "transformation", "export", "bi", "api"]),
+)
+@click.option(
+    "--transform-engine",
+    type=click.Choice(["sqlmesh", "dbt", "dbt-core"]),
+    default=None,
+)
+@click.option("--mart-name", default=None, help="Initial mart name for transformation.")
+@click.option("--source-type", type=click.Choice(["custom", "verified"]), default="custom")
+@click.option("--source-name", default=None)
+@click.option("--resource", "resources", multiple=True)
+@click.option(
+    "--write-disposition",
+    type=click.Choice(["merge", "append", "replace"]),
+    default="merge",
+)
+@click.option("--primary-key", default="id")
+@click.option("--no-primary-key", is_flag=True)
+@click.option("--schedule", default="0 * * * *", show_default=True)
+@click.option("--target-name", default=None)
+@click.option("--from-mart", default=None)
+@click.option(
+    "--destination",
+    type=click.Choice(["filesystem", "duckdb", "postgres", "s3", "gcs", "webhook", "custom"]),
+    default="filesystem",
+    show_default=True,
+)
+@click.option(
+    "--format",
+    "export_format",
+    type=click.Choice(["parquet", "jsonl", "table"]),
+    default="parquet",
+    show_default=True,
+)
+@click.option("--endpoint-env", default=None)
+@click.option("--bi-title", default=None)
+@click.option("--bi-port", default=8501, show_default=True, type=int)
+@click.option("--api-title", default=None)
+@click.option("--api-port", default=8000, show_default=True, type=int)
+@click.option("--interactive/--non-interactive", default=None)
+@_with_lifecycle_sync_options(default_prune=False, include_install=True)
+def capability_add(
+    product: str,
+    capability_name: str | None,
+    transform_engine: str | None,
+    mart_name: str | None,
+    source_type: str,
+    source_name: str | None,
+    resources: tuple[str, ...],
+    write_disposition: str,
+    primary_key: str | None,
+    no_primary_key: bool,
+    schedule: str,
+    target_name: str | None,
+    from_mart: str | None,
+    destination: str,
+    export_format: str,
+    endpoint_env: str | None,
+    bi_title: str | None,
+    bi_port: int,
+    api_title: str | None,
+    api_port: int,
+    interactive: bool | None,
+    root_dir: Path,
+    dry_run: bool,
+    show_diff: bool,
+    do_sync: bool,
+    prune: bool,
+    install_deps: bool | None,
+    output_format: OutputFormat,
+) -> None:
+    """Add a capability to an existing data product."""
+    from dpf.lifecycle import (
+        CAPABILITY_NAMES,
+        LifecycleError,
+        add_capability,
+        load_workspace_and_product,
+    )
+    from dpf.ux import SelectOption, prompt_capability_config, select_one
+
+    root = root_dir.resolve()
+    try:
+        platform, _, item, _ = load_workspace_and_product(root, product)
+        existing_marts = (
+            [m.name for m in item.manifest.capabilities.transformation.marts]
+            if item.manifest.capabilities.transformation
+            else []
+        )
+        chosen_interactively = False
+        if capability_name is None:
+            if not should_prompt(interactive, json_output=(output_format == "json")):
+                raise click.ClickException(
+                    "Missing argument 'CAPABILITY_NAME' in non-interactive mode."
+                )
+            available_caps = [
+                cap
+                for cap in CAPABILITY_NAMES
+                if getattr(item.manifest.capabilities, cap) is None
+            ]
+            if not available_caps:
+                raise LifecycleError(
+                    f"All capabilities are already enabled on '{product}'."
+                )
+            capability_name = select_one(
+                "Capability to add",
+                [SelectOption(c, c) for c in available_caps],
+                console=_get_console(),
+            )
+            chosen_interactively = True
+
+        if chosen_interactively or interactive is True:
+            cfg = prompt_capability_config(
+                capability_name,
+                product_id=product,
+                platform=platform,
+                existing_marts=existing_marts,
+                console=_get_console(),
+            )
+        else:
+            cfg = _build_capability_config_from_flags(
+                capability_name,
+                product_id=product,
+                platform=platform,
+                existing_marts=existing_marts,
+                transform_engine=transform_engine,
+                mart_name=mart_name,
+                source_type=source_type,
+                source_name=source_name,
+                resources=resources,
+                write_disposition=write_disposition,
+                primary_key=primary_key,
+                no_primary_key=no_primary_key,
+                schedule=schedule,
+                target_name=target_name,
+                from_mart=from_mart,
+                destination=destination,
+                export_format=export_format,
+                endpoint_env=endpoint_env,
+                bi_title=bi_title,
+                bi_port=bi_port,
+                api_title=api_title,
+                api_port=api_port,
+            )
+
+        result = add_capability(root, product, capability_name, cfg, dry_run=dry_run)
+    except LifecycleError as exc:
+        _handle_lifecycle_error(exc, output_format)
+
+    _finish_lifecycle_mutation(
+        root,
+        result,
+        do_sync=do_sync,
+        prune=prune,
+        show_diff=show_diff,
+        install_deps=install_deps,
+        interactive=interactive,
+        prompt_install=True,
+        output_format=output_format,
+    )
+
+
+@capability.command("remove")
+@click.argument("product")
+@click.argument(
+    "capability_name",
+    required=False,
+    type=click.Choice(["ingestion", "transformation", "export", "bi", "api"]),
+)
+@click.option("--interactive/--non-interactive", default=None)
+@_with_lifecycle_sync_options(default_prune=True)
+def capability_remove(
+    product: str,
+    capability_name: str | None,
+    interactive: bool | None,
+    root_dir: Path,
+    dry_run: bool,
+    show_diff: bool,
+    do_sync: bool,
+    prune: bool,
+    output_format: OutputFormat,
+) -> None:
+    """Remove a capability from an existing data product."""
+    from dpf.lifecycle import (
+        CAPABILITY_NAMES,
+        LifecycleError,
+        load_workspace_and_product,
+        remove_capability,
+    )
+    from dpf.ux import SelectOption, select_one
+
+    root = root_dir.resolve()
+    try:
+        if capability_name is None:
+            if not should_prompt(interactive, json_output=(output_format == "json")):
+                raise click.ClickException(
+                    "Missing argument 'CAPABILITY_NAME' in non-interactive mode."
+                )
+            _, _, item, _ = load_workspace_and_product(root, product)
+            enabled_caps = [
+                cap
+                for cap in CAPABILITY_NAMES
+                if getattr(item.manifest.capabilities, cap) is not None
+            ]
+            capability_name = select_one(
+                "Capability to remove",
+                [SelectOption(c, c) for c in enabled_caps],
+                console=_get_console(),
+            )
+        result = remove_capability(root, product, capability_name, dry_run=dry_run)
+    except LifecycleError as exc:
+        _handle_lifecycle_error(exc, output_format)
+
+    _finish_lifecycle_mutation(
+        root,
+        result,
+        do_sync=do_sync,
+        prune=prune,
+        show_diff=show_diff,
+        output_format=output_format,
+    )
+
+
+@main.group()
+def mart() -> None:
+    """Add or remove contracted transformation marts on a data product."""
+
+
+@mart.command("add")
+@click.argument("product")
+@click.argument("mart_name")
+@click.option("--unique-key", "unique_keys", multiple=True, help="Unique key column(s).")
+@click.option("--not-null", "not_nulls", multiple=True, help="Non-null column(s).")
+@_with_lifecycle_sync_options(default_prune=False)
+def mart_add(
+    product: str,
+    mart_name: str,
+    unique_keys: tuple[str, ...],
+    not_nulls: tuple[str, ...],
+    root_dir: Path,
+    dry_run: bool,
+    show_diff: bool,
+    do_sync: bool,
+    prune: bool,
+    output_format: OutputFormat,
+) -> None:
+    """Add a contracted mart to a product's transformation capability."""
+    from dpf.lifecycle import LifecycleError, add_mart
+
+    root = root_dir.resolve()
+    try:
+        result = add_mart(
+            root,
+            product,
+            mart_name,
+            unique_key=list(unique_keys) if unique_keys else None,
+            not_null=list(not_nulls) if not_nulls else None,
+            dry_run=dry_run,
+        )
+    except LifecycleError as exc:
+        _handle_lifecycle_error(exc, output_format)
+
+    _finish_lifecycle_mutation(
+        root,
+        result,
+        do_sync=do_sync,
+        prune=prune,
+        show_diff=show_diff,
+        output_format=output_format,
+    )
+
+
+@mart.command("remove")
+@click.argument("product")
+@click.argument("mart_name")
+@_with_lifecycle_sync_options(default_prune=True)
+def mart_remove(
+    product: str,
+    mart_name: str,
+    root_dir: Path,
+    dry_run: bool,
+    show_diff: bool,
+    do_sync: bool,
+    prune: bool,
+    output_format: OutputFormat,
+) -> None:
+    """Remove a mart from a product's transformation capability."""
+    from dpf.lifecycle import LifecycleError, remove_mart
+
+    root = root_dir.resolve()
+    try:
+        result = remove_mart(root, product, mart_name, dry_run=dry_run)
+    except LifecycleError as exc:
+        _handle_lifecycle_error(exc, output_format)
+
+    _finish_lifecycle_mutation(
+        root,
+        result,
+        do_sync=do_sync,
+        prune=prune,
+        show_diff=show_diff,
+        output_format=output_format,
+    )
+
+
+@main.group()
+def consume() -> None:
+    """Add or remove upstream `<domain>/<name>.<mart>` consumes references."""
+
+
+@consume.command("add")
+@click.argument("product")
+@click.argument("ref", required=False)
+@click.option("--interactive/--non-interactive", default=None)
+@_with_lifecycle_sync_options(default_prune=False)
+def consume_add(
+    product: str,
+    ref: str | None,
+    interactive: bool | None,
+    root_dir: Path,
+    dry_run: bool,
+    show_diff: bool,
+    do_sync: bool,
+    prune: bool,
+    output_format: OutputFormat,
+) -> None:
+    """Add an upstream `<domain>/<name>.<mart>` dependency to a product."""
+    from dpf.lifecycle import (
+        LifecycleError,
+        add_consume,
+        discover_available_upstream_marts,
+        load_workspace_and_product,
+    )
+    from dpf.ux import SelectOption, select_one
+
+    root = root_dir.resolve()
+    try:
+        if ref is None:
+            if not should_prompt(interactive, json_output=(output_format == "json")):
+                raise click.ClickException("Missing argument 'REF' in non-interactive mode.")
+            _, products, item, _ = load_workspace_and_product(root, product)
+            available = [
+                r
+                for r in discover_available_upstream_marts(products, exclude_product_id=product)
+                if r not in item.manifest.consumes
+            ]
+            if not available:
+                raise LifecycleError(
+                    f"No additional upstream marts available to consume for '{product}'."
+                )
+            ref = select_one(
+                "Upstream mart to consume",
+                [SelectOption(r, r) for r in available],
+                console=_get_console(),
+            )
+        result = add_consume(root, product, ref, dry_run=dry_run)
+    except LifecycleError as exc:
+        _handle_lifecycle_error(exc, output_format)
+
+    _finish_lifecycle_mutation(
+        root,
+        result,
+        do_sync=do_sync,
+        prune=prune,
+        show_diff=show_diff,
+        output_format=output_format,
+    )
+
+
+@consume.command("remove")
+@click.argument("product")
+@click.argument("ref", required=False)
+@click.option("--interactive/--non-interactive", default=None)
+@_with_lifecycle_sync_options(default_prune=True)
+def consume_remove(
+    product: str,
+    ref: str | None,
+    interactive: bool | None,
+    root_dir: Path,
+    dry_run: bool,
+    show_diff: bool,
+    do_sync: bool,
+    prune: bool,
+    output_format: OutputFormat,
+) -> None:
+    """Remove an upstream `<domain>/<name>.<mart>` dependency from a product."""
+    from dpf.lifecycle import LifecycleError, load_workspace_and_product, remove_consume
+    from dpf.ux import SelectOption, select_one
+
+    root = root_dir.resolve()
+    try:
+        if ref is None:
+            if not should_prompt(interactive, json_output=(output_format == "json")):
+                raise click.ClickException("Missing argument 'REF' in non-interactive mode.")
+            _, _, item, _ = load_workspace_and_product(root, product)
+            if not item.manifest.consumes:
+                raise LifecycleError(f"Product '{product}' does not consume any upstream marts.")
+            ref = select_one(
+                "Upstream mart to remove",
+                [SelectOption(r, r) for r in item.manifest.consumes],
+                console=_get_console(),
+            )
+        result = remove_consume(root, product, ref, dry_run=dry_run)
+    except LifecycleError as exc:
+        _handle_lifecycle_error(exc, output_format)
+
+    _finish_lifecycle_mutation(
+        root,
+        result,
+        do_sync=do_sync,
+        prune=prune,
+        show_diff=show_diff,
+        output_format=output_format,
+    )
+
+
+@main.group()
+def source() -> None:
+    """Manage ingestion sources and resources on a data product."""
+
+
+@source.command("add")
+@click.argument("product")
+@click.argument("source_name")
+@click.option("--type", "source_type", type=click.Choice(["custom", "verified"]), default="custom")
+@click.option("--resource", "resources", multiple=True, help="Resource table name(s).")
+@click.option(
+    "--write-disposition",
+    type=click.Choice(["merge", "append", "replace"]),
+    default="merge",
+    show_default=True,
+)
+@click.option("--primary-key", default="id", show_default=True)
+@click.option("--no-primary-key", is_flag=True)
+@_with_lifecycle_sync_options(default_prune=False)
+def source_add(
+    product: str,
+    source_name: str,
+    source_type: str,
+    resources: tuple[str, ...],
+    write_disposition: str,
+    primary_key: str | None,
+    no_primary_key: bool,
+    root_dir: Path,
+    dry_run: bool,
+    show_diff: bool,
+    do_sync: bool,
+    prune: bool,
+    output_format: OutputFormat,
+) -> None:
+    """Add an ingestion source to an existing product."""
+    from dpf.lifecycle import LifecycleError, add_ingestion_source, build_source_dict
+
+    root = root_dir.resolve()
+    pk = None if no_primary_key else (primary_key or None)
+    src_dict = build_source_dict(
+        source_name,
+        source_type=source_type,
+        resources=list(resources) if resources else [source_name],
+        write_disposition=write_disposition,
+        primary_key=pk,
+    )
+    try:
+        result = add_ingestion_source(root, product, src_dict, dry_run=dry_run)
+    except LifecycleError as exc:
+        _handle_lifecycle_error(exc, output_format)
+
+    _finish_lifecycle_mutation(
+        root,
+        result,
+        do_sync=do_sync,
+        prune=prune,
+        show_diff=show_diff,
+        output_format=output_format,
+    )
+
+
+@source.command("remove")
+@click.argument("product")
+@click.argument("source_name")
+@_with_lifecycle_sync_options(default_prune=True)
+def source_remove(
+    product: str,
+    source_name: str,
+    root_dir: Path,
+    dry_run: bool,
+    show_diff: bool,
+    do_sync: bool,
+    prune: bool,
+    output_format: OutputFormat,
+) -> None:
+    """Remove an ingestion source by name from a multi-source product."""
+    from dpf.lifecycle import LifecycleError, remove_ingestion_source
+
+    root = root_dir.resolve()
+    try:
+        result = remove_ingestion_source(root, product, source_name, dry_run=dry_run)
+    except LifecycleError as exc:
+        _handle_lifecycle_error(exc, output_format)
+
+    _finish_lifecycle_mutation(
+        root,
+        result,
+        do_sync=do_sync,
+        prune=prune,
+        show_diff=show_diff,
+        output_format=output_format,
+    )
+
+
+@source.command("add-resource")
+@click.argument("product")
+@click.argument("resource_name")
+@click.option("--source", "source_name", default=None, help="Target ingestion source name.")
+@_with_lifecycle_sync_options(default_prune=False)
+def source_add_resource(
+    product: str,
+    resource_name: str,
+    source_name: str | None,
+    root_dir: Path,
+    dry_run: bool,
+    show_diff: bool,
+    do_sync: bool,
+    prune: bool,
+    output_format: OutputFormat,
+) -> None:
+    """Add a resource table to an ingestion source."""
+    from dpf.lifecycle import LifecycleError, add_ingestion_resource
+
+    root = root_dir.resolve()
+    try:
+        result = add_ingestion_resource(
+            root, product, resource_name, source_name=source_name, dry_run=dry_run
+        )
+    except LifecycleError as exc:
+        _handle_lifecycle_error(exc, output_format)
+
+    _finish_lifecycle_mutation(
+        root,
+        result,
+        do_sync=do_sync,
+        prune=prune,
+        show_diff=show_diff,
+        output_format=output_format,
+    )
+
+
+@source.command("remove-resource")
+@click.argument("product")
+@click.argument("resource_name")
+@click.option("--source", "source_name", default=None, help="Target ingestion source name.")
+@_with_lifecycle_sync_options(default_prune=True)
+def source_remove_resource(
+    product: str,
+    resource_name: str,
+    source_name: str | None,
+    root_dir: Path,
+    dry_run: bool,
+    show_diff: bool,
+    do_sync: bool,
+    prune: bool,
+    output_format: OutputFormat,
+) -> None:
+    """Remove a resource table from an ingestion source."""
+    from dpf.lifecycle import LifecycleError, remove_ingestion_resource
+
+    root = root_dir.resolve()
+    try:
+        result = remove_ingestion_resource(
+            root, product, resource_name, source_name=source_name, dry_run=dry_run
+        )
+    except LifecycleError as exc:
+        _handle_lifecycle_error(exc, output_format)
+
+    _finish_lifecycle_mutation(
+        root,
+        result,
+        do_sync=do_sync,
+        prune=prune,
+        show_diff=show_diff,
+        output_format=output_format,
+    )
+
+
+@main.group("export-target")
+def export_target() -> None:
+    """Add or remove export targets on a data product."""
+
+
+@export_target.command("add")
+@click.argument("product")
+@click.argument("target_name")
+@click.option("--from-mart", required=True, help="Local transformation mart to export.")
+@click.option(
+    "--destination",
+    type=click.Choice(["filesystem", "duckdb", "postgres", "s3", "gcs", "webhook", "custom"]),
+    default="filesystem",
+    show_default=True,
+)
+@click.option(
+    "--format",
+    "export_format",
+    type=click.Choice(["parquet", "jsonl", "table"]),
+    default="parquet",
+    show_default=True,
+)
+@click.option("--endpoint-env", default=None, help="Env var for webhook/custom sink URL.")
+@_with_lifecycle_sync_options(default_prune=False)
+def export_target_add(
+    product: str,
+    target_name: str,
+    from_mart: str,
+    destination: str,
+    export_format: str,
+    endpoint_env: str | None,
+    root_dir: Path,
+    dry_run: bool,
+    show_diff: bool,
+    do_sync: bool,
+    prune: bool,
+    output_format: OutputFormat,
+) -> None:
+    """Add an export target to a product's export capability."""
+    from dpf.lifecycle import LifecycleError, add_export_target, build_export_target_dict
+
+    root = root_dir.resolve()
+    target_dict = build_export_target_dict(
+        target_name,
+        from_mart=from_mart,
+        destination=destination,
+        fmt=export_format,
+        endpoint_env=endpoint_env,
+    )
+    try:
+        result = add_export_target(root, product, target_dict, dry_run=dry_run)
+    except LifecycleError as exc:
+        _handle_lifecycle_error(exc, output_format)
+
+    _finish_lifecycle_mutation(
+        root,
+        result,
+        do_sync=do_sync,
+        prune=prune,
+        show_diff=show_diff,
+        output_format=output_format,
+    )
+
+
+@export_target.command("remove")
+@click.argument("product")
+@click.argument("target_name")
+@_with_lifecycle_sync_options(default_prune=True)
+def export_target_remove(
+    product: str,
+    target_name: str,
+    root_dir: Path,
+    dry_run: bool,
+    show_diff: bool,
+    do_sync: bool,
+    prune: bool,
+    output_format: OutputFormat,
+) -> None:
+    """Remove an export target from a product's export capability."""
+    from dpf.lifecycle import LifecycleError, remove_export_target
+
+    root = root_dir.resolve()
+    try:
+        result = remove_export_target(root, product, target_name, dry_run=dry_run)
+    except LifecycleError as exc:
+        _handle_lifecycle_error(exc, output_format)
+
+    _finish_lifecycle_mutation(
+        root,
+        result,
+        do_sync=do_sync,
+        prune=prune,
+        show_diff=show_diff,
+        output_format=output_format,
+    )
+
+
+@main.command()
+@click.argument("product", required=False)
+@click.option(
+    "--delete-files",
+    is_flag=True,
+    help="Delete the entire product directory including user-owned domain code.",
+)
+@click.option("-y", "--yes", is_flag=True, help="Skip interactive confirmation prompt.")
+@click.option("--interactive/--non-interactive", default=None)
+@_with_lifecycle_sync_options(default_prune=True)
+def remove(
+    product: str | None,
+    delete_files: bool,
+    yes: bool,
+    interactive: bool | None,
+    root_dir: Path,
+    dry_run: bool,
+    show_diff: bool,
+    do_sync: bool,
+    prune: bool,
+    output_format: OutputFormat,
+) -> None:
+    """Remove a data product from the monorepo (preserving user files by default)."""
+    from dpf.lifecycle import LifecycleError, remove_product
+
+    root = root_dir.resolve()
+    product_id = _resolve_product_arg(root, product, interactive, output_format=output_format)
+
+    if (
+        not yes
+        and not dry_run
+        and should_prompt(interactive, json_output=(output_format == "json"))
+    ):
+        from dpf.ux import Confirm
+
+        msg = (
+            f"Remove '{product_id}' and DELETE all its files?"
+            if delete_files
+            else f"Remove '{product_id}' manifest and prune managed files?"
+        )
+        if not Confirm.ask(msg, default=False):
+            _get_console().print("[yellow]Cancelled.[/yellow]")
+            return
+
+    try:
+        result = remove_product(root, product_id, delete_files=delete_files, dry_run=dry_run)
+    except LifecycleError as exc:
+        _handle_lifecycle_error(exc, output_format)
+
+    _finish_lifecycle_mutation(
+        root,
+        result,
+        do_sync=do_sync,
+        prune=prune,
+        show_diff=show_diff,
+        output_format=output_format,
+    )

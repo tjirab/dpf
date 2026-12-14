@@ -625,9 +625,8 @@ def collect_doctor_checks(root: Path, *, python_bin: str | None = None) -> list[
 
 def eject_product(root: Path, product_id: str) -> list[Path]:
     """Disconnect a product from dpf sync/check and strip managed headers."""
-    import yaml
-
     from dpf.engine import resolve_workspace
+    from dpf.lifecycle import dump_manifest_roundtrip, load_manifest_roundtrip
     from dpf.models import discover_products, load_platform_config
     from dpf.synthesizer import apply_sync_plan, compute_sync_plan, strip_managed_header
 
@@ -654,9 +653,9 @@ def eject_product(root: Path, product_id: str) -> list[Path]:
             file_path.write_text(new_text, encoding="utf-8")
             stripped.append(file_path.relative_to(root))
 
-    manifest_raw = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    manifest_raw = load_manifest_roundtrip(manifest_path)
     manifest_raw["managed"] = False
-    manifest_path.write_text(yaml.safe_dump(manifest_raw, sort_keys=False), encoding="utf-8")
+    manifest_path.write_text(dump_manifest_roundtrip(manifest_raw), encoding="utf-8")
 
     platform = load_platform_config(root)
     products = discover_products(root)

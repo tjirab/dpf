@@ -44,9 +44,88 @@ Add a new data product (`<domain>/<name>`) and synthesize its product and worksp
 | `--transform / --no-transform` | `--transform` | Enable transformation capability. |
 | `--transform-engine` | platform default | Transformation provider (`sqlmesh`, `dbt`, `dbt-core`). |
 | `--export / --no-export` | `--export` | Enable `dlt` export capability. |
+| `--bi / --no-bi` | `--no-bi` | Enable Streamlit BI dashboard capability. |
+| `--bi-title TEXT` | `None` | Optional BI dashboard title. |
+| `--bi-port INTEGER` | `8501` | BI dashboard port. |
+| `--api / --no-api` | `--no-api` | Enable FastAPI REST API capability. |
+| `--api-title TEXT` | `None` | Optional FastAPI title. |
+| `--api-port INTEGER` | `8000` | API server port. |
+| `--consume TEXT` | `()` | Upstream mart to consume (`<domain>/<name>.<mart>`, repeatable). |
 | `--sync / --no-sync` | `--sync` | Run workspace synthesis after creating `data-product.yaml`. |
 | `--install / --no-install` | auto | Run `uv sync` after synthesizing workspace dependencies. |
 | `--interactive / --non-interactive` | auto | Force or disable interactive capability prompts. |
+
+---
+
+### `dpf update [PRODUCT]`
+
+Interactively or via flags update metadata (`--owner`, `--add-tag`, `--remove-tag`), capabilities (`--add-capability`, `--remove-capability`), capability settings (`--schedule`, `--bi-title`, `--bi-port`, `--api-title`, `--api-port`), and upstream `consumes` (`--add-consume`, `--remove-consume`) on a managed product while preserving comments in `data-product.yaml`.
+
+Supports `--path`, `--dry-run`, `--diff`, `--sync / --no-sync`, `--prune / --no-prune`, `--install / --no-install`, `--interactive / --non-interactive`, `-o/--output`, and `--json`.
+
+---
+
+### `dpf capability`
+
+Add or remove capabilities (`ingestion`, `transformation`, `export`, `bi`, `api`) on an existing managed product.
+
+- `dpf capability add PRODUCT [CAPABILITY_NAME]` — Add and configure a capability (interactive prompts when `CAPABILITY_NAME` is omitted or `--interactive` is set, or via flags such as `--transform-engine`, `--mart-name`, `--source-type`, `--source-name`, `--resource`, `--write-disposition`, `--primary-key`, `--no-primary-key`, `--schedule`, `--target-name`, `--from-mart`, `--destination`, `--format`, `--endpoint-env`, `--bi-title`, `--bi-port`, `--api-title`, `--api-port`). Supports `--install / --no-install`.
+- `dpf capability remove PRODUCT [CAPABILITY_NAME]` — Remove a capability, prune orphaned `[MANAGED]` files (`--prune` by default), and preserve/report user-owned domain files.
+
+---
+
+### `dpf mart`
+
+Add or remove contracted transformation marts on an existing product.
+
+- `dpf mart add PRODUCT MART_NAME [--unique-key COL]... [--not-null COL]...` — Add a contracted mart (defaults to `id` for both keys when omitted).
+- `dpf mart remove PRODUCT MART_NAME` — Remove a mart (blocked atomically if referenced by `export`, downstream `consumes`, or required by `requireMartContracts`).
+
+---
+
+### `dpf consume`
+
+Add or remove upstream `<domain>/<name>.<mart>` dependencies on a product.
+
+- `dpf consume add PRODUCT [REF]` — Add a `consumes` reference (discovers available upstream marts interactively when `REF` is omitted).
+- `dpf consume remove PRODUCT [REF]` — Remove a `consumes` reference (blocked if `bi` or `api` depends on it with no local marts).
+
+---
+
+### `dpf source`
+
+Manage ingestion sources and resource tables on a product.
+
+- `dpf source add PRODUCT SOURCE_NAME [--type custom|verified] [--resource RES]... [--write-disposition merge|append|replace] [--primary-key KEY | --no-primary-key]` — Add an ingestion source (auto-promotes single `source` to `sources`).
+- `dpf source remove PRODUCT SOURCE_NAME` — Remove a source from a multi-source product.
+- `dpf source add-resource PRODUCT RESOURCE_NAME [--source SOURCE_NAME]` — Add a resource table to an ingestion source.
+- `dpf source remove-resource PRODUCT RESOURCE_NAME [--source SOURCE_NAME]` — Remove a resource table from an ingestion source.
+
+---
+
+### `dpf export-target`
+
+Manage export targets and reverse-ETL sinks on a product.
+
+- `dpf export-target add PRODUCT TARGET_NAME --from-mart MART [--destination ...] [--format ...] [--endpoint-env ENV]` — Add an export target.
+- `dpf export-target remove PRODUCT TARGET_NAME` — Remove an export target.
+
+---
+
+### `dpf remove [PRODUCT]`
+
+Remove a data product from the monorepo after verifying no downstream products consume its marts. By default, unlinks `data-product.yaml` and prunes `[MANAGED]` files and workflows while preserving user-authored domain files.
+
+| Option | Default | Description |
+| :--- | :--- | :--- |
+| `--path PATH` | `.` | Monorepo root directory. |
+| `--delete-files` | `False` | Delete the entire product directory including user-owned domain code. |
+| `-y / --yes` | `False` | Skip interactive confirmation prompt. |
+| `--dry-run` | `False` | Preview removal and sync/prune plan without deleting files. |
+| `--diff` | `False` | Show unified diffs for manifest and synced files. |
+| `--sync / --no-sync` | `--sync` | Re-sync workspace files after removal. |
+| `--prune / --no-prune` | `--prune` | Prune orphaned `[MANAGED]` files and per-product workflows. |
+| `--interactive / --non-interactive` | auto | Force or disable interactive confirmation and product picker. |
 
 ---
 

@@ -12,7 +12,7 @@ import dpf.cli
 import dpf.ux
 from dpf.cli import main
 
-_HEAVY_DEPS = ("pydantic", "yaml", "jinja2", "rich", "pygments")
+_HEAVY_DEPS = ("pydantic", "yaml", "ruamel", "jinja2", "rich", "pygments")
 
 
 def _run_clean_python(code: str) -> list[str]:

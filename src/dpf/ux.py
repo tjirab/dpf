@@ -1020,6 +1020,10 @@ def prompt_add_options(
     transform: bool,
     with_export: bool,
     *,
+    bi: bool = False,
+    api: bool = False,
+    consumes: tuple[str, ...] = (),
+    available_consumes: list[str] | None = None,
     allowed_transforms: list[str] | None = None,
     default_transform: str = "sqlmesh",
 ) -> dict[str, Any]:
@@ -1065,6 +1069,17 @@ def prompt_add_options(
         )
 
     enable_export = _confirm_cls().ask("Enable export capability (dlt)?", default=with_export)
+    enable_bi = _confirm_cls().ask("Enable BI dashboard capability (streamlit)?", default=bi)
+    enable_api = _confirm_cls().ask("Enable REST API capability (fastapi)?", default=api)
+
+    chosen_consumes = list(consumes)
+    if available_consumes:
+        chosen_consumes = select_many(
+            "Upstream marts to consume (optional)",
+            [SelectOption(ref, ref, checked=(ref in consumes)) for ref in available_consumes],
+            defaults=list(consumes),
+            min_selected=0,
+        )
 
     return {
         "product": chosen_product,
@@ -1078,4 +1093,204 @@ def prompt_add_options(
         "transform": enable_transform,
         "transform_provider": chosen_transform,
         "export": enable_export,
+        "bi": enable_bi,
+        "api": enable_api,
+        "consumes": chosen_consumes,
+    }
+
+
+def prompt_capability_config(
+    capability: str,
+    *,
+    product_id: str,
+    platform: PlatformConfig,
+    existing_marts: list[str],
+    console: Console | None = None,
+) -> dict[str, Any]:
+    """Interactively prompt for configuration of a single capability."""
+    from dpf.lifecycle import (
+        build_api_dict,
+        build_bi_dict,
+        build_export_dict,
+        build_export_target_dict,
+        build_ingestion_dict,
+        build_mart_dict,
+        build_transformation_dict,
+    )
+
+    out = console or _default_console()
+    domain, name = product_id.split("/", 1)
+
+    if capability == "ingestion":
+        source_type = _prompt_cls().ask(
+            "Ingestion source type", choices=["custom", "verified"], default="custom"
+        )
+        source_name = _prompt_cls().ask("Source name", default=f"{domain}_{name}_source")
+        raw_res = _prompt_cls().ask("Resources (comma-separated)", default=name)
+        resources = [r.strip() for r in raw_res.split(",") if r.strip()] or [name]
+        write_disp = _prompt_cls().ask(
+            "Write disposition",
+            choices=["merge", "append", "replace"],
+            default="merge",
+        )
+        pk_raw = _prompt_cls().ask("Primary key (blank for none)", default="id")
+        sched_raw = _prompt_cls().ask("Cron schedule (blank for none)", default="0 * * * *")
+        return build_ingestion_dict(
+            provider=platform.providers.ingestion.default,
+            source_type=source_type,
+            source_name=source_name,
+            resources=resources,
+            write_disposition=write_disp,
+            primary_key=pk_raw.strip() or None,
+            schedule=sched_raw.strip() or None,
+        )
+
+    if capability == "transformation":
+        allowed = list(platform.providers.transformation.allowed)
+        default_engine = platform.providers.transformation.default
+        if len(allowed) > 1:
+            engine = select_one(
+                "Transformation engine",
+                [SelectOption(e, e) for e in allowed],
+                default=default_engine,
+                console=out,
+            )
+        else:
+            engine = allowed[0]
+        mart_name = _prompt_cls().ask("Initial mart name", default=f"mart_{name}")
+        return build_transformation_dict(
+            provider=engine,
+            marts=[build_mart_dict(mart_name)],
+        )
+
+    if capability == "export":
+        default_mart = existing_marts[0] if existing_marts else f"mart_{name}"
+        if len(existing_marts) > 1:
+            from_mart = select_one(
+                "Mart to export",
+                [SelectOption(m, m) for m in existing_marts],
+                default=default_mart,
+                console=out,
+            )
+        else:
+            from_mart = _prompt_cls().ask("Mart to export", default=default_mart)
+        target_name = _prompt_cls().ask("Export target name", default=f"{domain}-{name}-export")
+        dest_choices = list(
+            platform.policies.allowed_export_destinations
+            or ["filesystem", "duckdb", "postgres", "s3", "gcs", "webhook", "custom"]
+        )
+        destination = select_one(
+            "Export destination",
+            [SelectOption(d, d) for d in dest_choices],
+            default=dest_choices[0],
+            console=out,
+        )
+        fmt = _prompt_cls().ask(
+            "Export format", choices=["parquet", "jsonl", "table"], default="parquet"
+        )
+        endpoint_env: str | None = None
+        if destination in ("webhook", "custom"):
+            endpoint_env = (
+                _prompt_cls().ask(
+                    "Webhook/custom endpoint env var", default="DPF_EXPORT_WEBHOOK_URL"
+                ).strip()
+                or None
+            )
+        return build_export_dict(
+            provider=platform.providers.export.default,
+            targets=[
+                build_export_target_dict(
+                    target_name,
+                    from_mart=from_mart,
+                    destination=destination,
+                    fmt=fmt,
+                    endpoint_env=endpoint_env,
+                )
+            ],
+        )
+
+    if capability == "bi":
+        title_raw = _prompt_cls().ask(
+            "BI dashboard title (blank for default)", default=f"{product_id} Dashboard"
+        )
+        port_raw = _prompt_cls().ask("BI port", default="8501")
+        return build_bi_dict(
+            provider=platform.providers.bi.default,
+            title=title_raw.strip() or None,
+            port=int(port_raw),
+        )
+
+    title_raw = _prompt_cls().ask("API title (blank for default)", default=f"{product_id} API")
+    port_raw = _prompt_cls().ask("API port", default="8000")
+    return build_api_dict(
+        provider=platform.providers.api.default,
+        title=title_raw.strip() or None,
+        port=int(port_raw),
+    )
+
+
+def prompt_update_options(
+    product: LoadedProduct,
+    platform: PlatformConfig,
+    available_consumes: list[str],
+    *,
+    console: Console | None = None,
+) -> dict[str, Any]:
+    """Interactively prompt for day-2 updates to an existing data product."""
+    out = console or _default_console()
+    dp = product.manifest
+
+    owner = _prompt_cls().ask("Owner (email or @team)", default=dp.metadata.owner)
+    raw_tags = _prompt_cls().ask("Tags (comma-separated)", default=",".join(dp.metadata.tags))
+    set_tags = [t.strip() for t in raw_tags.split(",") if t.strip()]
+
+    cap_order = ("ingestion", "transformation", "export", "bi", "api")
+    current_caps = [cap for cap in cap_order if getattr(dp.capabilities, cap) is not None]
+    chosen_caps = select_many(
+        "Enabled capabilities",
+        [SelectOption(cap, cap, checked=(cap in current_caps)) for cap in cap_order],
+        defaults=current_caps,
+        min_selected=1,
+        console=out,
+    )
+
+    existing_marts = (
+        [m.name for m in dp.capabilities.transformation.marts]
+        if dp.capabilities.transformation
+        else []
+    )
+    add_capabilities: dict[str, dict[str, Any]] = {}
+    remove_capabilities = [cap for cap in current_caps if cap not in chosen_caps]
+    for cap in chosen_caps:
+        if cap not in current_caps:
+            cfg = prompt_capability_config(
+                cap,
+                product_id=dp.qualified_id,
+                platform=platform,
+                existing_marts=existing_marts,
+                console=out,
+            )
+            add_capabilities[cap] = cfg
+            if cap == "transformation":
+                existing_marts = [m["name"] for m in cfg["marts"]]
+
+    chosen_consumes = list(dp.consumes)
+    if available_consumes:
+        chosen_consumes = select_many(
+            "Consumed upstream marts",
+            [
+                SelectOption(ref, ref, checked=(ref in dp.consumes))
+                for ref in available_consumes
+            ],
+            defaults=list(dp.consumes),
+            min_selected=0,
+            console=out,
+        )
+
+    return {
+        "owner": owner,
+        "set_tags": set_tags,
+        "add_capabilities": add_capabilities,
+        "remove_capabilities": remove_capabilities,
+        "set_consumes": chosen_consumes,
     }
