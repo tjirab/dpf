@@ -241,3 +241,47 @@ def test_ci_workflow_dpf_check_and_affected_in_fresh_synthesized_workspace(tmp_p
     )
     assert affected_product.returncode == 0, affected_product.stderr
     assert json.loads(affected_product.stdout) == ["billing/invoices"]
+
+
+def test_workspace_provider_toggles_and_custom_products_dir(tmp_path: Path) -> None:
+    runner = CliRunner()
+    repo = tmp_path / "custom-monorepo"
+    assert runner.invoke(main, ["init", "acme", "--path", str(repo)]).exit_code == 0
+
+    plat_path = repo / "platform.yaml"
+    plat = yaml.safe_load(plat_path.read_text(encoding="utf-8"))
+    plat["defaults"]["productsDir"] = "data_products"
+    plat["policies"]["enforceManagedCheckInCI"] = False
+    plat["policies"]["fitnessFunctions"] = {"enabled": True, "failUnder": 80}
+    plat_path.write_text(yaml.safe_dump(plat, sort_keys=False), encoding="utf-8")
+
+    # dpf add uses configured productsDir
+    assert (
+        runner.invoke(
+            main,
+            ["add", "billing/invoices", "--owner", "@acme/billing", "--path", str(repo)],
+        ).exit_code
+        == 0
+    )
+    assert (repo / "data_products" / "billing" / "invoices" / "data-product.yaml").is_file()
+
+    root_toml = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
+    assert root_toml["tool"]["uv"]["workspace"]["members"] == ["data_products/*/*"]
+
+    wf_text = (repo / ".github" / "workflows" / "dpf-check.yml").read_text(encoding="utf-8")
+    assert "uv run dpf check" not in wf_text
+    assert "data_products/${{ matrix.product }}/transform" in wf_text
+
+    # Disabling horizontal providers omits root pyproject.toml, .gitignore, and workflows
+    plat["policies"]["manageRootPyproject"] = False
+    plat["policies"]["manageGitignore"] = False
+    plat["policies"]["generateCiWorkflow"] = False
+    plat["policies"]["generateProductWorkflows"] = False
+    plat_path.write_text(yaml.safe_dump(plat, sort_keys=False), encoding="utf-8")
+
+    assert runner.invoke(main, ["sync", "--prune", "--path", str(repo)]).exit_code == 0
+    assert not (repo / "pyproject.toml").exists()
+    assert not (repo / ".gitignore").exists()
+    assert not (repo / ".github" / "workflows" / "dpf-check.yml").exists()
+    assert not (repo / ".github" / "workflows" / "product-billing-invoices.yml").exists()
+    assert runner.invoke(main, ["check", "--strict", "--path", str(repo)]).exit_code == 0

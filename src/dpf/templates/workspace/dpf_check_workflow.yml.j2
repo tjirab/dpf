@@ -21,8 +21,10 @@ jobs:
       - name: Install dpf CLI
         run: uv tool install dpf
 {% endif %}
+{% if enforce_managed_check_in_ci %}
       - name: Validate manifests, contracts, and managed drift
         run: uv run dpf check
+{% endif %}
       - name: Detect affected data products
         id: affected
         run: |
@@ -55,7 +57,7 @@ jobs:
       - name: Check if transformation fitness functions apply
         id: tff-check
         run: |
-          if [ -f "products/${{ "{{" }} matrix.product {{ "}}" }}/transform/fitness_functions.yaml" ]; then
+          if [ -f "{{ products_prefix }}${{ "{{" }} matrix.product {{ "}}" }}/transform/fitness_functions.yaml" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
@@ -64,7 +66,7 @@ jobs:
         if: steps.tff-check.outputs.enabled == 'true'
         uses: tjirab/tff@v1
         with:
-          project: products/${{ "{{" }} matrix.product {{ "}}" }}/transform
+          project: {{ products_prefix }}${{ "{{" }} matrix.product {{ "}}" }}/transform
           config: fitness_functions.yaml
 {% if tff_fail_under is not none %}
           fail-under: {{ tff_fail_under }}

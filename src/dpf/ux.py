@@ -247,6 +247,7 @@ def render_workspace_info(console: Console, info: dict[str, Any]) -> None:
     ws_table.add_row("Python default", ws["defaults"]["python"])
     ws_table.add_row("Package manager", ws["defaults"]["package_manager"])
     ws_table.add_row("dpfVersion", ws["defaults"]["dpf_version"] or "none")
+    ws_table.add_row("Products dir", ws["defaults"]["products_dir"])
     for cap in ("ingestion", "transformation", "export", "bi", "api"):
         cfg = ws["providers"][cap]
         ws_table.add_row(
@@ -260,6 +261,10 @@ def render_workspace_info(console: Console, info: dict[str, Any]) -> None:
             "require_domain_tag",
             "enforce_managed_check_in_ci",
             "require_mart_contracts",
+            "manage_root_pyproject",
+            "manage_gitignore",
+            "generate_ci_workflow",
+            "generate_product_workflows",
             "generate_codeowners",
             "generate_dagster",
             "generate_catalog",
@@ -553,10 +558,13 @@ def build_status_rows(
         if dp.capabilities.api:
             caps.append(f"api:{dp.capabilities.api.provider}")
 
-        product_prefix = f"{item.path.as_posix()}/"
-        p_drift = sum(
-            1 for d in drift_issues if d.relative_path.as_posix().startswith(product_prefix)
-        )
+        if not dp.managed:
+            p_drift = 0
+        else:
+            product_prefix = f"{item.path.as_posix()}/"
+            p_drift = sum(
+                1 for d in drift_issues if d.relative_path.as_posix().startswith(product_prefix)
+            )
         p_policy = sum(1 for v in violations if v.scope == dp.qualified_id)
         rows.append(
             {

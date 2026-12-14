@@ -66,8 +66,10 @@ class CoreWorkspaceProvider:
                 )
             )
 
-        files.extend(
-            [
+        products_dir = platform.defaults.products_dir
+        products_workspace_glob = "*/*" if products_dir == "." else f"{products_dir}/*/*"
+        if platform.policies.manage_root_pyproject:
+            files.append(
                 FileSpec(
                     relative_path=Path("pyproject.toml"),
                     content=render_template(
@@ -77,16 +79,19 @@ class CoreWorkspaceProvider:
                         shared_dependencies=shared_deps,
                         member_packages=member_packages,
                         dpf_dependency=platform.defaults.dpf_dependency,
+                        products_workspace_glob=products_workspace_glob,
                     ),
                     ownership=FileOwnership.MANAGED,
-                ),
+                )
+            )
+        if platform.policies.manage_gitignore:
+            files.append(
                 FileSpec(
                     relative_path=Path(".gitignore"),
                     content=render_template("workspace/gitignore.j2"),
                     ownership=FileOwnership.MANAGED,
-                ),
-            ]
-        )
+                )
+            )
         return files
 
 
@@ -96,20 +101,31 @@ class GitHubActionsWorkspaceProvider:
     name = "github_actions"
 
     def resolve(self, workspace_ir: WorkspaceIR) -> list[FileSpec]:
+        policies = workspace_ir.platform.policies
         dpf_in_dev = workspace_ir.platform.defaults.dpf_dependency is not None
-        tff_policy = workspace_ir.platform.policies.fitness_functions
-        files: list[FileSpec] = [
-            FileSpec(
-                relative_path=Path(".github/workflows/dpf-check.yml"),
-                content=render_template(
-                    "workspace/dpf_check_workflow.yml.j2",
-                    dpf_in_dev=dpf_in_dev,
-                    tff_enabled=tff_policy.enabled,
-                    tff_fail_under=tff_policy.fail_under,
-                ),
-                ownership=FileOwnership.MANAGED,
+        tff_policy = policies.fitness_functions
+        products_dir = workspace_ir.platform.defaults.products_dir
+        products_prefix = "" if products_dir == "." else f"{products_dir}/"
+
+        files: list[FileSpec] = []
+        if policies.generate_ci_workflow:
+            files.append(
+                FileSpec(
+                    relative_path=Path(".github/workflows/dpf-check.yml"),
+                    content=render_template(
+                        "workspace/dpf_check_workflow.yml.j2",
+                        dpf_in_dev=dpf_in_dev,
+                        enforce_managed_check_in_ci=policies.enforce_managed_check_in_ci,
+                        tff_enabled=tff_policy.enabled,
+                        tff_fail_under=tff_policy.fail_under,
+                        products_prefix=products_prefix,
+                    ),
+                    ownership=FileOwnership.MANAGED,
+                )
             )
-        ]
+
+        if not policies.generate_product_workflows:
+            return files
 
         for product in workspace_ir.products:
             dp = product.manifest
@@ -149,11 +165,14 @@ class CodeownersWorkspaceProvider:
         if not workspace_ir.platform.policies.generate_codeowners:
             return []
 
-        lines = [
-            f"/{product.product_path.as_posix()}/ {product.manifest.metadata.owner.strip()}"
-            for product in workspace_ir.products
-            if product.manifest.metadata.owner.strip()
-        ]
+        lines: list[str] = []
+        for product in workspace_ir.products:
+            owner = product.manifest.metadata.owner.strip()
+            if not owner:
+                continue
+            rel = product.product_path.as_posix()
+            pattern = "*" if rel == "." else f"/{rel}/"
+            lines.append(f"{pattern} {owner}")
         if not lines:
             return []
 

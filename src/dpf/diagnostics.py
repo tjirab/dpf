@@ -23,6 +23,7 @@ from dpf.models import (
     PlatformConfig,
     discover_products,
     load_platform_config,
+    resolve_products_root,
 )
 from dpf.plugins import list_registered_providers
 from dpf.policy import PolicyViolation, validate_workspace
@@ -192,6 +193,7 @@ def collect_workspace_info(root: Path) -> dict[str, Any]:
             "python": platform.defaults.python,
             "package_manager": platform.defaults.package_manager,
             "dpf_version": platform.defaults.dpf_version,
+            "products_dir": platform.defaults.products_dir,
         },
         "providers": {
             "ingestion": {
@@ -220,6 +222,10 @@ def collect_workspace_info(root: Path) -> dict[str, Any]:
             "require_domain_tag": platform.policies.require_domain_tag,
             "enforce_managed_check_in_ci": platform.policies.enforce_managed_check_in_ci,
             "require_mart_contracts": platform.policies.require_mart_contracts,
+            "manage_root_pyproject": platform.policies.manage_root_pyproject,
+            "manage_gitignore": platform.policies.manage_gitignore,
+            "generate_ci_workflow": platform.policies.generate_ci_workflow,
+            "generate_product_workflows": platform.policies.generate_product_workflows,
             "generate_codeowners": platform.policies.generate_codeowners,
             "generate_dagster": platform.policies.generate_dagster,
             "generate_catalog": platform.policies.generate_catalog,
@@ -331,10 +337,13 @@ def _build_product_info(
     raw_schema_exists = (product_dir / "schemas" / "raw.yaml").is_file()
     secrets_present = (product_dir / ".dlt" / "secrets.toml").is_file()
 
-    product_prefix = f"{target.path.as_posix()}/"
-    drift_count = sum(
-        1 for d in drift_issues if d.relative_path.as_posix().startswith(product_prefix)
-    )
+    if not dp.managed:
+        drift_count = 0
+    else:
+        product_prefix = f"{target.path.as_posix()}/"
+        drift_count = sum(
+            1 for d in drift_issues if d.relative_path.as_posix().startswith(product_prefix)
+        )
     policy_violation_count = sum(1 for v in violations if v.scope == dp.qualified_id)
 
     return {
@@ -395,7 +404,8 @@ def collect_product_info(root: Path, product_id: str) -> dict[str, Any]:
     target = next((p for p in products if p.manifest.qualified_id == product_id), None)
     if target is None:
         raise FileNotFoundError(
-            f"Data product '{product_id}' not found under {root / 'products'}"
+            f"Data product '{product_id}' not found under "
+            f"{resolve_products_root(root, platform.defaults.products_dir)}"
         )
 
     violations = validate_workspace(platform, products)
@@ -578,12 +588,13 @@ def collect_debug_report(
     if product_id is not None:
         target = next((p for p in products if p.manifest.qualified_id == product_id), None)
         if target is None:
+            products_root = resolve_products_root(root, platform.defaults.products_dir)
             checks.append(
                 DiagnosticCheck(
                     category="product",
                     name=f"product:{product_id}",
                     status="fail",
-                    detail=f"not found under {root / 'products'}",
+                    detail=f"not found under {products_root}",
                     hint="Run `dpf status` to list available products.",
                 )
             )

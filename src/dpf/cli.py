@@ -614,7 +614,11 @@ def add(
     if platform is None:
         platform = load_platform_config(root)
 
-    product_dir = root / "products" / domain / name
+    products_root = Path(platform.defaults.products_dir)
+    product_rel = (
+        Path(domain) / name if products_root == Path(".") else products_root / domain / name
+    )
+    product_dir = root / product_rel
     manifest_path = product_dir / "data-product.yaml"
     if manifest_path.exists():
         raise click.ClickException(f"Data product already exists at {manifest_path}")
@@ -674,7 +678,7 @@ def add(
 
     candidate_products = [
         *existing_products,
-        LoadedProduct(manifest=candidate, path=Path("products") / domain / name),
+        LoadedProduct(manifest=candidate, path=product_rel),
     ]
     violations = validate_workspace(platform, candidate_products)
     if violations:
@@ -2832,4 +2836,204 @@ def remove(
         prune=prune,
         show_diff=show_diff,
         output_format=output_format,
+    )
+
+
+@main.command()
+@click.argument("target_path", type=click.Path(path_type=Path))
+@click.option(
+    "--path",
+    "root_dir",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Monorepo root containing platform.yaml (auto-detected if omitted).",
+)
+@click.option("--domain", default=None, help="Override inferred product domain.")
+@click.option("--name", "product_name", default=None, help="Override inferred product name.")
+@click.option("--owner", default="data-team@example.com", show_default=True)
+@click.option("--tag", "tags", multiple=True, default=("adopted",))
+@click.option(
+    "--consume",
+    "consumes",
+    multiple=True,
+    help="Upstream mart to consume (<domain>/<name>.<mart>).",
+)
+@click.option(
+    "--force",
+    is_flag=True,
+    help="Overwrite an existing data-product.yaml in TARGET_PATH.",
+)
+@click.option("--dry-run", is_flag=True, help="Preview manifest without writing files.")
+@with_output_options
+def adopt(
+    target_path: Path,
+    root_dir: Path | None,
+    domain: str | None,
+    product_name: str | None,
+    owner: str,
+    tags: tuple[str, ...],
+    consumes: tuple[str, ...],
+    force: bool,
+    dry_run: bool,
+    output_format: OutputFormat,
+) -> None:
+    """Adopt an existing dbt or SQLMesh project in-place with `managed: false`."""
+    import yaml
+    from pydantic import ValidationError
+
+    from dpf.adopt import build_adopted_manifest
+    from dpf.lifecycle import LifecycleError
+    from dpf.models import (
+        LoadedProduct,
+        discover_products,
+        load_platform_config,
+        resolve_products_root,
+    )
+    from dpf.policy import validate_workspace
+
+    if root_dir is not None:
+        root = root_dir.resolve()
+        candidate_target = root / target_path if not target_path.is_absolute() else target_path
+        target_dir = (
+            candidate_target.resolve() if candidate_target.exists() else target_path.resolve()
+        )
+    else:
+        target_dir = target_path.resolve()
+        detected_root = next(
+            (p for p in (target_dir, *target_dir.parents) if (p / "platform.yaml").is_file()),
+            None,
+        )
+        root = detected_root if detected_root is not None else Path.cwd().resolve()
+
+    if not target_dir.is_dir():
+        _handle_lifecycle_error(
+            LifecycleError(
+                f"Target directory not found: {target_dir}",
+                exit_code=EXIT_RUNTIME_ERROR,
+            ),
+            output_format,
+        )
+
+    manifest_path = target_dir / "data-product.yaml"
+    if manifest_path.exists() and not force:
+        _handle_lifecycle_error(
+            LifecycleError(
+                f"Data product already exists at {manifest_path}",
+                hint="Pass --force to overwrite the existing manifest.",
+                exit_code=EXIT_RUNTIME_ERROR,
+            ),
+            output_format,
+        )
+
+    platform_path = root / "platform.yaml"
+    platform = load_platform_config(root) if platform_path.is_file() else None
+    products_dir = (
+        Path(platform.defaults.products_dir) if platform is not None else Path("products")
+    )
+
+    try:
+        manifest_data, candidate, detected, used_default_contracts = build_adopted_manifest(
+            root,
+            target_dir,
+            products_dir=products_dir,
+            domain=domain,
+            name=product_name,
+            owner=owner,
+            tags=list(tags),
+            consumes=list(consumes),
+        )
+    except (ValidationError, ValueError, yaml.YAMLError) as exc:
+        _handle_lifecycle_error(
+            LifecycleError(str(exc), exit_code=EXIT_RUNTIME_ERROR),
+            output_format,
+        )
+
+    warnings: list[str] = []
+    if used_default_contracts:
+        warnings.append(
+            "One or more detected marts lacked explicit unique/not_null constraints; "
+            "scaffolded default uniqueKey: [id] (review data-product.yaml)."
+        )
+
+    if platform is not None:
+        try:
+            rel_path = target_dir.relative_to(root)
+        except ValueError:
+            rel_path = Path(target_dir.name)
+        existing_products = discover_products(root, products_dir=platform.defaults.products_dir)
+        filtered_existing = [p for p in existing_products if p.path != rel_path]
+        candidate_products = [*filtered_existing, LoadedProduct(manifest=candidate, path=rel_path)]
+        violations = validate_workspace(platform, candidate_products)
+        if violations:
+            _handle_lifecycle_error(
+                LifecycleError(
+                    "Policy validation failed",
+                    violations=violations,
+                    hint="Adjust --owner/--tag/--consume or platform.yaml and re-run `dpf adopt`.",
+                    exit_code=EXIT_VALIDATION_ERROR,
+                ),
+                output_format,
+            )
+        search_root = resolve_products_root(root, platform.defaults.products_dir)
+        if target_dir != search_root and search_root not in target_dir.parents:
+            warnings.append(
+                f"Adopted project is outside configured defaults.productsDir "
+                f"('{platform.defaults.products_dir}'); set `defaults.productsDir: \".\"` "
+                "in platform.yaml so `dpf check` discovers it."
+            )
+    else:
+        warnings.append(
+            f"No platform.yaml found under {root}; create a minimal platform.yaml "
+            "(e.g. defaults.productsDir: \".\" and policies opt-outs) to run `dpf check`."
+        )
+
+    rendered = yaml.safe_dump(manifest_data, sort_keys=False)
+    if not dry_run:
+        manifest_path.write_text(rendered, encoding="utf-8")
+
+    try:
+        display_manifest = manifest_path.relative_to(root).as_posix()
+    except ValueError:
+        display_manifest = str(manifest_path)
+
+    assert candidate.capabilities.transformation is not None
+    marts_list = [m.name for m in candidate.capabilities.transformation.marts]
+    if output_format == "json":
+        emit_json(
+            {
+                "ok": True,
+                "dry_run": dry_run,
+                "product": candidate.qualified_id,
+                "managed": False,
+                "provider": detected.provider,
+                "dialect": detected.dialect,
+                "manifest_path": display_manifest,
+                "marts": marts_list,
+                "warnings": warnings,
+            }
+        )
+        return
+
+    if output_format == "txt":
+        rows = [
+            ["ADOPT", candidate.qualified_id, detected.provider, detected.dialect, display_manifest]
+        ]
+        rows.extend([["WARNING", w] for w in warnings])
+        emit_txt(rows)
+        return
+
+    out = _get_console()
+    prefix = "[yellow](dry-run)[/yellow] " if dry_run else ""
+    out.print(
+        f"{prefix}[green]✓[/green] Adopted [bold cyan]{candidate.qualified_id}[/bold cyan] "
+        f"({detected.provider}/{detected.dialect}, {len(marts_list)} mart(s)) -> {display_manifest}"
+    )
+    if dry_run:
+        out.print(rendered.rstrip())
+    for warning in warnings:
+        out.print(f"[yellow]Warning:[/yellow] {warning}")
+    out.print(
+        "[dim]Next: run[/dim] [cyan]dpf check[/cyan], [cyan]dpf lineage[/cyan], "
+        "[dim]or[/dim] [cyan]dpf explore[/cyan]"
+        "[dim] (no CI or packaging files were modified).[/dim]"
     )

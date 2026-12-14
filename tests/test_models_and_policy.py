@@ -9,9 +9,12 @@ from dpf.models import (
     DataProduct,
     LoadedProduct,
     PlatformConfig,
+    PlatformDefaults,
     PlatformMetadata,
     discover_products,
     load_platform_config,
+    resolve_products_dir,
+    resolve_products_root,
 )
 from dpf.policy import validate_workspace
 
@@ -114,3 +117,96 @@ def test_provider_allowlist_violation() -> None:
         platform, [LoadedProduct(manifest=bad, path=Path("products/sales/orders"))]
     )
     assert any("not in allowed list" in v.message for v in violations)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("products", "products"),
+        ("data_products/", "data_products"),
+        (" ./domains/data ", "domains/data"),
+        (".", "."),
+        ("./", "."),
+    ],
+)
+def test_platform_defaults_products_dir_valid(raw: str, expected: str) -> None:
+    assert PlatformDefaults(products_dir=raw).products_dir == expected
+
+
+@pytest.mark.parametrize(
+    "bad_dir",
+    [
+        "",
+        "   ",
+        "/",
+        "/abs/path",
+        "../outside",
+        "./../outside",
+        "a/../b",
+        "a/./b",
+        "a//b",
+        "..\\outside",
+        "products\\sub",
+        "products\nfoo",
+        "products\r",
+        'products", "evil',
+        "products/*",
+        "$(whoami)",
+        "products;id",
+        "products sub",
+    ],
+)
+def test_platform_defaults_products_dir_invalid(bad_dir: str) -> None:
+    with pytest.raises(ValueError, match="defaults.productsDir"):
+        PlatformDefaults(products_dir=bad_dir)
+
+
+def test_discover_products_custom_root_symlinks_and_ignored_dirs(tmp_path: Path) -> None:
+    # Without platform.yaml, resolve_products_dir falls back to "products"
+    assert resolve_products_dir(tmp_path) == Path("products")
+    assert resolve_products_root(tmp_path) == tmp_path / "products"
+    assert discover_products(tmp_path) == []
+
+    (tmp_path / "platform.yaml").write_text(
+        yaml.safe_dump(
+            {"metadata": {"name": "acme"}, "defaults": {"productsDir": "data_products"}}
+        ),
+        encoding="utf-8",
+    )
+    assert resolve_products_dir(tmp_path) == Path("data_products")
+    assert resolve_products_root(tmp_path) == tmp_path / "data_products"
+
+    # Ignored dir + symlinked manifest must be skipped
+    ignored_dir = tmp_path / "data_products" / ".venv" / "pkg"
+    ignored_dir.mkdir(parents=True)
+    valid_payload = _make_product(domain="billing", name="invoices").model_dump(by_alias=True)
+    (ignored_dir / "data-product.yaml").write_text(
+        yaml.safe_dump(valid_payload), encoding="utf-8"
+    )
+
+    real_dir = tmp_path / "data_products" / "billing" / "invoices"
+    real_dir.mkdir(parents=True)
+    real_manifest = real_dir / "data-product.yaml"
+    real_manifest.write_text(yaml.safe_dump(valid_payload), encoding="utf-8")
+
+    symlink_dir = tmp_path / "data_products" / "linked"
+    symlink_dir.symlink_to(real_dir)
+    sym_file_dir = tmp_path / "data_products" / "sym_file"
+    sym_file_dir.mkdir(parents=True)
+    (sym_file_dir / "data-product.yaml").symlink_to(real_manifest)
+
+    discovered = discover_products(tmp_path)
+    assert [p.path for p in discovered] == [Path("data_products/billing/invoices")]
+
+    # find_product error path reports configured productsDir
+    from dpf.runner import find_product
+
+    with pytest.raises(FileNotFoundError, match="data_products"):
+        find_product(tmp_path, "missing/product")
+
+    # Mismatched managed product under custom productsDir still raises ValueError
+    wrong_dir = tmp_path / "data_products" / "sales" / "invoices"
+    wrong_dir.mkdir(parents=True)
+    (wrong_dir / "data-product.yaml").write_text(yaml.safe_dump(valid_payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="does not match metadata"):
+        discover_products(tmp_path)

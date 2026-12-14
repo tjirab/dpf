@@ -107,12 +107,14 @@ class DevStepError(RuntimeError):
 
 def find_product(root: Path, product_id: str) -> LoadedProduct:
     """Locate a single LoadedProduct by '<domain>/<name>'."""
-    from dpf.models import discover_products
+    from dpf.models import discover_products, resolve_products_root
 
     for item in discover_products(root):
         if item.manifest.qualified_id == product_id:
             return item
-    raise FileNotFoundError(f"Data product '{product_id}' not found under {root / 'products'}")
+    raise FileNotFoundError(
+        f"Data product '{product_id}' not found under {resolve_products_root(root)}"
+    )
 
 
 def _append_unique(target: list[str], items: Iterable[str]) -> None:

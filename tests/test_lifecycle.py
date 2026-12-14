@@ -1422,3 +1422,151 @@ def test_lifecycle_edge_cases_and_full_branch_coverage(
         runner.invoke(main, ["update", "--interactive", "--path", str(bad_repo)]).exit_code != 0
     )
 
+
+def test_remove_root_and_single_segment_adopted_products_safety(tmp_path: Path) -> None:
+    runner = CliRunner()
+
+    # 1. Root-adopted product (data-product.yaml at repo root): --delete-files must be rejected
+    root_repo = tmp_path / "root_adopted"
+    root_repo.mkdir()
+    (root_repo / "platform.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "metadata": {"name": "root-adopted"},
+                "defaults": {"productsDir": "."},
+                "providers": {"transformation": {"allowed": ["dbt"], "default": "dbt"}},
+                "policies": {
+                    "manageRootPyproject": False,
+                    "manageGitignore": False,
+                    "generateCiWorkflow": False,
+                    "generateProductWorkflows": False,
+                    "generateCodeowners": False,
+                },
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    (root_repo / "dbt_project.yml").write_text(
+        yaml.safe_dump({"name": "core_analytics"}), encoding="utf-8"
+    )
+    (root_repo / "data-product.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "apiVersion": "dpf.dev/v1alpha1",
+                "kind": "DataProduct",
+                "managed": False,
+                "metadata": {
+                    "name": "core_analytics",
+                    "domain": "core",
+                    "owner": "@team/dbt",
+                    "tags": ["adopted"],
+                },
+                "capabilities": {
+                    "transformation": {
+                        "provider": "dbt",
+                        "dialect": "duckdb",
+                        "marts": [{"name": "mart_core", "contract": {"uniqueKey": ["id"]}}],
+                    }
+                },
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+
+    from dpf.lifecycle import remove_product
+
+    with pytest.raises(LifecycleError, match="resides at the repository root"):
+        remove_product(root_repo, "core/core_analytics", delete_files=True, dry_run=True)
+
+    res_del = runner.invoke(
+        main,
+        ["remove", "core/core_analytics", "--delete-files", "-y", "--path", str(root_repo)],
+    )
+    assert res_del.exit_code == EXIT_VALIDATION_ERROR
+    assert (root_repo / "platform.yaml").is_file()
+    assert (root_repo / "dbt_project.yml").is_file()
+    assert (root_repo / "data-product.yaml").is_file()
+
+    # Removing without --delete-files deletes only data-product.yaml and keeps repo files
+    res_unlink = runner.invoke(
+        main,
+        ["remove", "core/core_analytics", "-y", "--no-sync", "--path", str(root_repo)],
+    )
+    assert res_unlink.exit_code == 0, res_unlink.output
+    assert not (root_repo / "data-product.yaml").exists()
+    assert (root_repo / "platform.yaml").is_file()
+    assert (root_repo / "dbt_project.yml").is_file()
+
+    # 2. Single-segment adopted product under root and under custom productsDir
+    for label, products_dir_cfg, rel_subpath in (
+        ("under_root", ".", "jaffle_shop"),
+        ("under_custom", "data_products", "data_products/jaffle_shop"),
+    ):
+        sub_repo = tmp_path / label
+        prod_dir = sub_repo / rel_subpath
+        prod_dir.mkdir(parents=True)
+        (sub_repo / "platform.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "metadata": {"name": label},
+                    "defaults": {"productsDir": products_dir_cfg},
+                    "providers": {"transformation": {"allowed": ["dbt"], "default": "dbt"}},
+                    "policies": {
+                        "manageRootPyproject": False,
+                        "manageGitignore": False,
+                        "generateCiWorkflow": False,
+                        "generateProductWorkflows": False,
+                        "generateCodeowners": False,
+                    },
+                },
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+        (prod_dir / "model.sql").write_text("SELECT 1;\n", encoding="utf-8")
+        (prod_dir / "data-product.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "apiVersion": "dpf.dev/v1alpha1",
+                    "kind": "DataProduct",
+                    "managed": False,
+                    "metadata": {
+                        "name": "jaffle_shop",
+                        "domain": "core",
+                        "owner": "@team/dbt",
+                        "tags": ["adopted"],
+                    },
+                    "capabilities": {
+                        "transformation": {
+                            "provider": "dbt",
+                            "dialect": "duckdb",
+                            "marts": [{"name": "mart_jaffle", "contract": {"uniqueKey": ["id"]}}],
+                        }
+                    },
+                },
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+
+        res_sub = runner.invoke(
+            main,
+            [
+                "remove",
+                "core/jaffle_shop",
+                "--delete-files",
+                "-y",
+                "--no-sync",
+                "--path",
+                str(sub_repo),
+            ],
+        )
+        assert res_sub.exit_code == 0, res_sub.output
+        assert not prod_dir.exists()
+        assert sub_repo.is_dir()
+        assert (sub_repo / "platform.yaml").is_file()
+        if products_dir_cfg != ".":
+            assert (sub_repo / products_dir_cfg).is_dir()
+

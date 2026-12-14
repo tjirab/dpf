@@ -107,3 +107,67 @@ def test_custom_horizontal_workspace_provider_extension() -> None:
     assert any(
         s.relative_path == Path("CODEOWNERS") and "@team-sales" in s.content for s in specs
     )
+
+
+def test_unmanaged_product_populates_ir_metadata_without_synthesizing_files() -> None:
+    from dpf.providers.workspace import CodeownersWorkspaceProvider as BuiltinCodeowners
+
+    platform = PlatformConfig(metadata=PlatformMetadata(name="acme"))
+    dp = DataProduct.model_validate(
+        {
+            "managed": False,
+            "metadata": {
+                "name": "legacy_orders",
+                "domain": "sales",
+                "owner": "@team-sales",
+                "tags": ["adopted"],
+            },
+            "capabilities": {
+                "ingestion": {
+                    "provider": "dlt",
+                    "source": {"name": "pg", "resources": ["orders"]},
+                },
+                "transformation": {
+                    "provider": "dbt",
+                    "marts": [
+                        {
+                            "name": "mart_orders",
+                            "contract": {"uniqueKey": ["id"], "notNull": ["id"]},
+                        }
+                    ],
+                },
+            },
+        }
+    )
+
+    ownerless = DataProduct.model_validate(
+        {
+            "managed": False,
+            "metadata": {"name": "no_owner", "domain": "sales", "owner": "", "tags": ["adopted"]},
+            "capabilities": {
+                "transformation": {
+                    "provider": "dbt",
+                    "marts": [{"name": "mart_no_owner", "contract": {"uniqueKey": ["id"]}}],
+                }
+            },
+        }
+    )
+
+    wir, specs = resolve_workspace(
+        platform,
+        [
+            LoadedProduct(manifest=dp, path=Path(".")),
+            LoadedProduct(manifest=ownerless, path=Path("sales/no_owner")),
+        ],
+        workspace_providers=[BuiltinCodeowners()],
+    )
+    pir = wir.products[0]
+    assert pir.files == []
+    assert pir.exposed_datasets[0].schema_name == "raw_sales_legacy_orders"
+    assert pir.exposed_datasets[0].table_names == ["orders"]
+    assert pir.exposed_marts[0].name == "mart_orders"
+    assert pir.exposed_marts[0].product_path == "."
+    assert any(
+        s.relative_path == Path(".github/CODEOWNERS") and s.content == "* @team-sales"
+        for s in specs
+    )
