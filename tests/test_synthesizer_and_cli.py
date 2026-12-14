@@ -3,11 +3,15 @@ from __future__ import annotations
 import ast
 import tomllib
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import yaml
 from click.testing import CliRunner
 
 from dpf.cli import main
+
+if TYPE_CHECKING:
+    from conftest import DpfCli
 
 
 def test_cli_init_add_sync_check_idempotency_and_drift(tmp_path: Path) -> None:
@@ -99,3 +103,15 @@ def test_cli_init_add_sync_check_idempotency_and_drift(tmp_path: Path) -> None:
     )
     res = runner.invoke(main, ["check", "--path", str(repo)])
     assert res.exit_code == 0, res.output
+
+
+def test_conftest_fixtures_smoke(dpf_product_repo: tuple[DpfCli, Path]) -> None:
+    cli, product_dir = dpf_product_repo
+    check = cli.run_json("check")
+    assert check["ok"] is True
+
+    cli.edit_yaml("platform.yaml", lambda p: p["defaults"].__setitem__("prodEngine", "postgres"))
+    cli.run("sync")
+    assert "type: postgres" in (product_dir / "transform" / "config.yaml").read_text(
+        encoding="utf-8"
+    )
