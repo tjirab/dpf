@@ -77,6 +77,8 @@ Discovered automatically via `products/*/*/data-product.yaml`. Both `metadata.do
 apiVersion: dpf.dev/v1alpha1
 kind: DataProduct
 managed: true
+unmanagedFiles:
+  - transform/config.yaml
 metadata:
   name: invoices
   domain: billing
@@ -84,6 +86,8 @@ metadata:
   tags: [billing, tier-1]
 consumes:
   - core/customers.dim_customers
+dependencies:
+  - "httpx>=0.27.0"
 capabilities:
   ingestion:
     provider: dlt
@@ -122,6 +126,8 @@ capabilities:
 ### Rules & Validation Summary
 
 - **At least one capability** must be configured (`ingestion`, `transformation`, `export`, `bi`, or `api`).
+- **`unmanagedFiles`**: Optional list of product-relative paths (e.g. `pyproject.toml`, `ingest/pipeline.py`) opted out of `dpf sync` and `dpf check` without ejecting the entire product (`managed: false`). Absolute paths and `..` traversal are rejected. Populate automatically with `dpf eject <domain>/<name> --file <relpath>`.
+- **`dependencies`**: Optional list of single-line PEP 508 dependency specifiers merged into both `products/<domain>/<name>/pyproject.toml` and the root workspace `pyproject.toml`.
 - **`ingestion`**: Declare either `source` (single `IngestionSource`) or `sources` (non-empty `list[IngestionSource]`), never both. Resource names across sources in the same product must be unique.
 - **`consumes`**: Entries must match `<domain>/<name>.<mart>` (lowercase `snake_case`). `validate_workspace()` rejects unknown upstream products, unknown upstream marts, self-references, and dependency cycles.
 - **`export`**: When `transformation` is configured, `export.targets[].fromMart` must reference a mart declared in `transformation.marts`.

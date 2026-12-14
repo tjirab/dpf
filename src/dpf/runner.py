@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -14,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from dpf.models import LoadedProduct
+    from dpf.models import LoadedProduct, PlatformConfig
 
 _DUCKDB_INTROSPECT_SCRIPT = """
 import json, sys, duckdb
@@ -46,6 +47,8 @@ for pkg in sys.argv[1:]:
         missing.append(pkg)
 print(json.dumps(missing))
 """
+
+_PEP508_NAME_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)")
 
 _TRANSFORM_PACKAGES: dict[str, tuple[str, ...]] = {
     "sqlmesh": ("sqlmesh",),
@@ -133,6 +136,12 @@ def required_packages_for_product(product: LoadedProduct) -> tuple[str, ...]:
     if caps.api and caps.api.provider == "fastapi":
         _append_unique(packages, ("fastapi", "uvicorn"))
     _append_unique(packages, ("duckdb",))
+    for dep in product.manifest.dependencies:
+        if ";" in dep:
+            continue
+        match = _PEP508_NAME_RE.match(dep.strip())
+        if match:
+            _append_unique(packages, (match.group(1),))
     return tuple(packages)
 
 
@@ -441,8 +450,11 @@ def run_product_dev(
                 capture_raw_schemas(root, product, db_path, python_bin=py_exe)
                 platform = load_platform_config(root)
                 products = discover_products(root)
-                _, specs = resolve_workspace(platform, products, root=root)
-                apply_sync_plan(root, compute_sync_plan(root, specs))
+                wir, specs = resolve_workspace(platform, products, root=root)
+                apply_sync_plan(
+                    root,
+                    compute_sync_plan(root, specs, unmanaged_paths=wir.unmanaged_files),
+                )
 
             planned.append(("Capture schema & sync", _capture_and_sync))
 
@@ -623,12 +635,23 @@ def collect_doctor_checks(root: Path, *, python_bin: str | None = None) -> list[
     return checks
 
 
+def _resync_workspace_safe(root: Path, platform: PlatformConfig) -> None:
+    """Re-sync non-conflicting workspace files without overwriting locally edited files."""
+    from dpf.engine import resolve_workspace
+    from dpf.models import discover_products
+    from dpf.synthesizer import apply_sync_plan, compute_sync_plan
+
+    products = discover_products(root)
+    wir, specs = resolve_workspace(platform, products, root=root)
+    actions = compute_sync_plan(root, specs, unmanaged_paths=wir.unmanaged_files)
+    apply_sync_plan(root, [a for a in actions if not a.conflict])
+
+
 def eject_product(root: Path, product_id: str) -> list[Path]:
     """Disconnect a product from dpf sync/check and strip managed headers."""
-    from dpf.engine import resolve_workspace
     from dpf.lifecycle import dump_manifest_roundtrip, load_manifest_roundtrip
-    from dpf.models import discover_products, load_platform_config
-    from dpf.synthesizer import apply_sync_plan, compute_sync_plan, strip_managed_header
+    from dpf.models import load_platform_config
+    from dpf.synthesizer import strip_managed_header
 
     product = find_product(root, product_id)
     product_dir = root / product.path
@@ -657,8 +680,84 @@ def eject_product(root: Path, product_id: str) -> list[Path]:
     manifest_raw["managed"] = False
     manifest_path.write_text(dump_manifest_roundtrip(manifest_raw), encoding="utf-8")
 
+    _resync_workspace_safe(root, load_platform_config(root))
+    return stripped
+
+
+def eject_product_files(
+    root: Path, product_id: str, files: Iterable[str]
+) -> tuple[list[str], list[Path]]:
+    """Opt specific managed files out of dpf sync/check and strip their managed headers."""
+    from dpf.engine import resolve_workspace
+    from dpf.ir import FileOwnership
+    from dpf.lifecycle import dump_manifest_roundtrip, load_manifest_roundtrip
+    from dpf.models import discover_products, load_platform_config, normalize_unmanaged_file
+    from dpf.synthesizer import strip_managed_header
+
+    product = find_product(root, product_id)
+    if not product.manifest.managed:
+        raise ValueError(
+            f"Data product '{product_id}' is already fully ejected (managed: false)."
+        )
+
     platform = load_platform_config(root)
     products = discover_products(root)
     _, specs = resolve_workspace(platform, products, root=root)
-    apply_sync_plan(root, compute_sync_plan(root, specs))
-    return stripped
+
+    managed_relpaths = sorted(
+        {
+            spec.relative_path.relative_to(product.path).as_posix()
+            for spec in specs
+            if spec.ownership == FileOwnership.MANAGED
+            and spec.relative_path.is_relative_to(product.path)
+        }
+    )
+    managed_set = set(managed_relpaths)
+    existing_unmanaged = set(product.manifest.unmanaged_files)
+    product_prefix = f"{product.path.as_posix()}/"
+
+    opted_out: list[str] = []
+    for raw_file in files:
+        cleaned = raw_file.strip().replace("\\", "/")
+        if cleaned.startswith(product_prefix):
+            cleaned = cleaned[len(product_prefix) :]
+        rel = normalize_unmanaged_file(cleaned)
+        if rel not in managed_set and rel not in existing_unmanaged:
+            raise ValueError(
+                f"'{rel}' is not a managed file of '{product_id}'. "
+                f"Managed files: {', '.join(managed_relpaths) or 'none'}"
+            )
+        if rel not in opted_out:
+            opted_out.append(rel)
+
+    if not opted_out:
+        raise ValueError("Specify at least one --file path to opt out.")
+
+    product_dir = root / product.path
+    stripped: list[Path] = []
+    for rel in opted_out:
+        file_path = product_dir / rel
+        if not file_path.is_file():
+            continue
+        try:
+            text = file_path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        new_text, count = strip_managed_header(text)
+        if count:
+            file_path.write_text(new_text, encoding="utf-8")
+            stripped.append(file_path.relative_to(root))
+
+    manifest_path = product_dir / "data-product.yaml"
+    manifest_raw = load_manifest_roundtrip(manifest_path)
+    unmanaged_list = manifest_raw.get("unmanagedFiles")
+    if unmanaged_list is None:
+        unmanaged_list = []
+        manifest_raw["unmanagedFiles"] = unmanaged_list
+    for rel in opted_out:
+        if rel not in unmanaged_list:
+            unmanaged_list.append(rel)
+    manifest_path.write_text(dump_manifest_roundtrip(manifest_raw), encoding="utf-8")
+
+    _resync_workspace_safe(root, platform)
+    return opted_out, stripped

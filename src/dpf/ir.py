@@ -143,6 +143,7 @@ class ProductIR:
     product_path: Path
     raw_schemas: dict[str, dict[str, str]] = field(default_factory=dict)
     dependencies: list[str] = field(default_factory=list)
+    custom_dependencies: list[str] = field(default_factory=list)
     exposed_datasets: list[ExposedDataset] = field(default_factory=list)
     exposed_marts: list[ExposedMart] = field(default_factory=list)
     consumed_marts: list[ExposedMart] = field(default_factory=list)
@@ -160,6 +161,7 @@ class WorkspaceIR:
 
     platform: PlatformConfig
     products: list[ProductIR]
+    unmanaged_files: set[Path] = field(default_factory=set)
     files: list[FileSpec] = field(default_factory=list)
 
 
