@@ -124,7 +124,10 @@ def test_export_pipeline_renders_prod_engine_readers_and_prod_extras(tmp_path: P
             main, ["init", "acme", "--path", str(repo), "--prod-engine", engine]
         )
         assert init_res.exit_code == 0
-        assert runner.invoke(main, ["add", "billing/invoices", "--path", str(repo)]).exit_code == 0
+        assert (
+        runner.invoke(main, ["product", "add", "billing/invoices", "--path", str(repo)]).exit_code
+        == 0
+    )
 
         export_py = repo / "products" / "billing" / "invoices" / "export" / "pipeline.py"
         code = export_py.read_text(encoding="utf-8")
@@ -153,7 +156,10 @@ def test_postgres_credential_mapping_consistency(tmp_path: Path) -> None:
         ).exit_code
         == 0
     )
-    assert runner.invoke(main, ["add", "billing/invoices", "--path", str(repo)]).exit_code == 0
+    assert (
+        runner.invoke(main, ["product", "add", "billing/invoices", "--path", str(repo)]).exit_code
+        == 0
+    )
 
     product_dir = repo / "products" / "billing" / "invoices"
     sqlmesh_cfg = (product_dir / "transform" / "config.yaml").read_text(encoding="utf-8")
@@ -188,7 +194,16 @@ def test_live_postgres_prod_e2e(tmp_path: Path) -> None:
         )
         assert (
             runner.invoke(
-                main, ["add", "billing/invoices", "--path", str(repo), "--owner", "bi@acme.com"]
+                main,
+                [
+                    "product",
+                    "add",
+                    "billing/invoices",
+                    "--path",
+                    str(repo),
+                    "--owner",
+                    "bi@acme.com",
+                ],
             ).exit_code
             == 0
         )

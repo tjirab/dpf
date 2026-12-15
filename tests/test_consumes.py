@@ -372,4 +372,4 @@ def test_affected_propagates_transitively_across_consumes(tmp_path: Path) -> Non
         ],
     )
     assert res.exit_code == 0, res.output
-    assert json.loads(res.output) == ["exec/kpis"]
+    assert json.loads(res.output) == {"ok": True, "products": ["exec/kpis"]}

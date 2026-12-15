@@ -18,13 +18,15 @@ def test_codeowners_generated_and_policy_enforced(tmp_path: Path) -> None:
     assert runner.invoke(main, ["init", "acme", "--path", str(repo)]).exit_code == 0
     assert (
         runner.invoke(
-            main, ["add", "billing/invoices", "--path", str(repo), "--owner", "@acme/billing"]
+            main,
+            ["product", "add", "billing/invoices", "--path", str(repo), "--owner", "@acme/billing"],
         ).exit_code
         == 0
     )
     assert (
         runner.invoke(
-            main, ["add", "sales/orders", "--path", str(repo), "--owner", "@acme/sales"]
+            main,
+            ["product", "add", "sales/orders", "--path", str(repo), "--owner", "@acme/sales"],
         ).exit_code
         == 0
     )
@@ -48,8 +50,13 @@ def test_affected_products_detection(tmp_path: Path) -> None:
     runner = CliRunner()
     repo = tmp_path / "monorepo"
     assert runner.invoke(main, ["init", "acme", "--path", str(repo)]).exit_code == 0
-    assert runner.invoke(main, ["add", "billing/invoices", "--path", str(repo)]).exit_code == 0
-    assert runner.invoke(main, ["add", "sales/orders", "--path", str(repo)]).exit_code == 0
+    assert (
+        runner.invoke(main, ["product", "add", "billing/invoices", "--path", str(repo)]).exit_code
+        == 0
+    )
+    assert (
+        runner.invoke(main, ["product", "add", "sales/orders", "--path", str(repo)]).exit_code == 0
+    )
 
     # Single product file change -> only billing/invoices
     res = runner.invoke(
@@ -64,7 +71,7 @@ def test_affected_products_detection(tmp_path: Path) -> None:
         ],
     )
     assert res.exit_code == 0, res.output
-    assert json.loads(res.output) == ["billing/invoices"]
+    assert json.loads(res.output) == {"ok": True, "products": ["billing/invoices"]}
 
     # Global platform.yaml change -> all products affected
     res_all = runner.invoke(
@@ -72,7 +79,10 @@ def test_affected_products_detection(tmp_path: Path) -> None:
         ["affected", "--path", str(repo), "--changed-file", "platform.yaml", "--json"],
     )
     assert res_all.exit_code == 0, res_all.output
-    assert json.loads(res_all.output) == ["billing/invoices", "sales/orders"]
+    assert json.loads(res_all.output) == {
+        "ok": True,
+        "products": ["billing/invoices", "sales/orders"],
+    }
 
 
 def test_entry_points_plugin_discovery_and_cli(monkeypatch: pytest.MonkeyPatch) -> None:

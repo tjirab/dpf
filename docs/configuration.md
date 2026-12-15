@@ -63,7 +63,7 @@ policies:
 | `defaults` | `dpfVersion` | `str \| null` | `null` | Optional PEP 508 specifier, version, VCS/file URL, or path added to root `[dependency-groups].dev`. When `null`, CI installs `dpf` via `uv tool install`. |
 | `defaults` | `productsDir` | `str` | `"products"` | Relative directory root scanned for `data-product.yaml` manifests (use `"."` for brownfield repos where projects live at the repo root or custom subdirectories). |
 | `providers` | `<capability>.allowed` | `list[str]` (min 1) | builtin provider | Allow-listed provider names for `ingestion`, `transformation`, `export`, `bi`, and `api`. |
-| `providers` | `<capability>.default` | `str` | builtin provider | Default provider used by `dpf add`. |
+| `providers` | `<capability>.default` | `str` | builtin provider | Default provider used by `dpf product add`. |
 | `policies` | `requireOwner` | `bool` | `true` | Require non-empty `metadata.owner` on every product. |
 | `policies` | `requireDomainTag` | `bool` | `true` | Require at least one `metadata.tags` entry on every product. |
 | `policies` | `enforceManagedCheckInCI` | `bool` | `true` | Include the `dpf check` validation step inside synthesized `.github/workflows/dpf-check.yml`. |
@@ -136,7 +136,7 @@ capabilities:
 ### Rules & Validation Summary
 
 - **At least one capability** must be configured (`ingestion`, `transformation`, `export`, `bi`, or `api`).
-- **`unmanagedFiles`**: Optional list of product-relative paths (e.g. `pyproject.toml`, `ingest/pipeline.py`) opted out of `dpf sync` and `dpf check` without ejecting the entire product (`managed: false`). Absolute paths and `..` traversal are rejected. Populate automatically with `dpf eject <domain>/<name> --file <relpath>`.
+- **`unmanagedFiles`**: Optional list of product-relative paths (e.g. `pyproject.toml`, `ingest/pipeline.py`) opted out of `dpf sync` and `dpf check` without ejecting the entire product (`managed: false`). Absolute paths and `..` traversal are rejected. Populate automatically with `dpf product eject <domain>/<name> --file <relpath>`.
 - **`dependencies`**: Optional list of single-line PEP 508 dependency specifiers merged into both `products/<domain>/<name>/pyproject.toml` and the root workspace `pyproject.toml`.
 - **`ingestion`**: Declare either `source` (single `IngestionSource`) or `sources` (non-empty `list[IngestionSource]`), never both. Resource names across sources in the same product must be unique.
 - **`consumes`**: Entries must match `<domain>/<name>.<mart>` (lowercase `snake_case`). `validate_workspace()` rejects unknown upstream products, unknown upstream marts, self-references, and dependency cycles.

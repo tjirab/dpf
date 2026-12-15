@@ -62,4 +62,4 @@ Each `IngestionSource` supports:
 
 `DltIngestionProvider` registers an `ExposedDataset` on `ProductIR` per configured source with `schema_name = "raw_<domain>_<name>"` and `table_columns = product_ir.raw_schemas`.
 
-When you run `dpf dev <domain>/<name>` or `dpf capture-schema <domain>/<name>`, `dpf` inspects DuckDB `information_schema.columns` in `raw_<domain>_<name>` (ignoring internal `_dlt%` tables), normalizes SQL types, writes `schemas/raw.yaml`, and runs `dpf sync` so downstream `SQLMesh` or `dbt-core` models receive real column schemas.
+When you run `dpf dev <domain>/<name>` (or `dpf dev <domain>/<name> --capture-schema-only`), `dpf` inspects DuckDB `information_schema.columns` in `raw_<domain>_<name>` (ignoring internal `_dlt%` tables), normalizes SQL types, writes `schemas/raw.yaml`, and runs `dpf sync` so downstream `SQLMesh` or `dbt-core` models receive real column schemas.

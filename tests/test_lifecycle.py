@@ -45,7 +45,7 @@ def _add_product(
 ) -> None:
     res = runner.invoke(
         main,
-        ["add", product, "--no-install", "--path", str(repo), *extra],
+        ["product", "add", product, "--no-install", "--path", str(repo), *extra],
     )
     assert res.exit_code == 0, res.output
 
@@ -70,7 +70,7 @@ def test_comment_preservation_across_lifecycle_and_eject(tmp_path: Path) -> None
     # Add BI, add mart, update owner, remove BI, eject — comments must survive every step
     assert (
         runner.invoke(
-            main, ["capability", "add", "billing/invoices", "bi", "--path", str(repo)]
+            main, ["product", "capability", "add", "billing/invoices", "bi", "--path", str(repo)]
         ).exit_code
         == 0
     )
@@ -78,6 +78,7 @@ def test_comment_preservation_across_lifecycle_and_eject(tmp_path: Path) -> None
         runner.invoke(
             main,
             [
+                "product",
                 "mart",
                 "add",
                 "billing/invoices",
@@ -96,6 +97,7 @@ def test_comment_preservation_across_lifecycle_and_eject(tmp_path: Path) -> None
         runner.invoke(
             main,
             [
+                "product",
                 "update",
                 "billing/invoices",
                 "--owner",
@@ -108,7 +110,8 @@ def test_comment_preservation_across_lifecycle_and_eject(tmp_path: Path) -> None
     )
     assert (
         runner.invoke(
-            main, ["capability", "remove", "billing/invoices", "bi", "--path", str(repo)]
+            main,
+            ["product", "capability", "remove", "billing/invoices", "bi", "--path", str(repo)],
         ).exit_code
         == 0
     )
@@ -118,7 +121,10 @@ def test_comment_preservation_across_lifecycle_and_eject(tmp_path: Path) -> None
     assert "# team contact" in text_after
     assert "@billing/data" in text_after
 
-    assert runner.invoke(main, ["eject", "billing/invoices", "--path", str(repo)]).exit_code == 0
+    assert (
+        runner.invoke(main, ["product", "eject", "billing/invoices", "--path", str(repo)]).exit_code
+        == 0
+    )
     text_ejected = manifest_path.read_text(encoding="utf-8")
     assert "# Product-level comment" in text_ejected
     assert "# team contact" in text_ejected
@@ -150,6 +156,7 @@ def test_dpf_add_bi_api_consume_parity_and_validation(
     res = runner.invoke(
         main,
         [
+            "product",
             "add",
             "analytics/dashboard",
             "--no-ingest",
@@ -181,6 +188,7 @@ def test_dpf_add_bi_api_consume_parity_and_validation(
     res_none = runner.invoke(
         main,
         [
+            "product",
             "add",
             "sales/empty",
             "--no-ingest",
@@ -197,6 +205,7 @@ def test_dpf_add_bi_api_consume_parity_and_validation(
     res_pol = runner.invoke(
         main,
         [
+            "product",
             "add",
             "sales/broken",
             "--no-ingest",
@@ -214,6 +223,7 @@ def test_dpf_add_bi_api_consume_parity_and_validation(
     res_bad_ref = runner.invoke(
         main,
         [
+            "product",
             "add",
             "sales/badref",
             "--no-ingest",
@@ -241,7 +251,7 @@ def test_dpf_add_bi_api_consume_parity_and_validation(
     confirms = iter([False, False, False, True, False, False])  # bi=True, install=False
     monkeypatch.setattr("dpf.ux.Prompt.ask", lambda *a, **kw: next(prompts))
     monkeypatch.setattr("dpf.ux.Confirm.ask", lambda *a, **kw: next(confirms))
-    res_int = runner.invoke(main, ["add", "--interactive", "--path", str(repo)])
+    res_int = runner.invoke(main, ["product", "add", "--interactive", "--path", str(repo)])
     assert res_int.exit_code == 0, res_int.output
     fin_dp = yaml.safe_load(
         (repo / "products" / "finance" / "reporting" / "data-product.yaml").read_text(
@@ -264,6 +274,7 @@ def test_capability_add_remove_all_capabilities_and_formats(
     res_dry = runner.invoke(
         main,
         [
+            "product",
             "capability",
             "add",
             "billing/invoices",
@@ -285,6 +296,7 @@ def test_capability_add_remove_all_capabilities_and_formats(
     res_ing = runner.invoke(
         main,
         [
+            "product",
             "capability",
             "add",
             "billing/invoices",
@@ -312,6 +324,7 @@ def test_capability_add_remove_all_capabilities_and_formats(
         runner.invoke(
             main,
             [
+                "product",
                 "capability",
                 "add",
                 "billing/invoices",
@@ -328,6 +341,7 @@ def test_capability_add_remove_all_capabilities_and_formats(
         runner.invoke(
             main,
             [
+                "product",
                 "capability",
                 "add",
                 "billing/invoices",
@@ -343,15 +357,15 @@ def test_capability_add_remove_all_capabilities_and_formats(
     assert (
         runner.invoke(
             main,
-            ["capability", "add", "billing/invoices", "bi", "--path", str(repo)],
+            ["product", "capability", "add", "billing/invoices", "bi", "--path", str(repo)],
         ).exit_code
         == 0
     )
 
-    # All 5 capabilities enabled -> interactive `capability add` reports clean error
+    # All 5 capabilities enabled -> interactive `product capability add` reports clean error
     res_all = runner.invoke(
         main,
-        ["capability", "add", "billing/invoices", "--interactive", "--path", str(repo)],
+        ["product", "capability", "add", "billing/invoices", "--interactive", "--path", str(repo)],
     )
     assert res_all.exit_code == EXIT_VALIDATION_ERROR
     assert "already enabled" in res_all.output
@@ -359,7 +373,7 @@ def test_capability_add_remove_all_capabilities_and_formats(
     # Adding already-enabled capability explicitly fails cleanly
     res_dup = runner.invoke(
         main,
-        ["capability", "add", "billing/invoices", "bi", "--json", "--path", str(repo)],
+        ["product", "capability", "add", "billing/invoices", "bi", "--json", "--path", str(repo)],
     )
     assert res_dup.exit_code == EXIT_VALIDATION_ERROR
     assert json.loads(res_dup.output)["ok"] is False
@@ -368,6 +382,7 @@ def test_capability_add_remove_all_capabilities_and_formats(
     res_blocked = runner.invoke(
         main,
         [
+            "product",
             "capability",
             "remove",
             "billing/invoices",
@@ -384,7 +399,7 @@ def test_capability_add_remove_all_capabilities_and_formats(
     # Remove bi: managed file bi/dpf_marts.py is pruned, user file bi/app.py is preserved & warned
     res_rm_bi = runner.invoke(
         main,
-        ["capability", "remove", "billing/invoices", "bi", "--path", str(repo)],
+        ["product", "capability", "remove", "billing/invoices", "bi", "--path", str(repo)],
     )
     assert res_rm_bi.exit_code == 0, res_rm_bi.output
     assert "Preserved user-owned files" in res_rm_bi.output
@@ -395,6 +410,7 @@ def test_capability_add_remove_all_capabilities_and_formats(
     res_rm_api = runner.invoke(
         main,
         [
+            "product",
             "capability",
             "remove",
             "billing/invoices",
@@ -416,6 +432,7 @@ def test_capability_add_remove_all_capabilities_and_formats(
     res_readd = runner.invoke(
         main,
         [
+            "product",
             "capability",
             "add",
             "billing/invoices",
@@ -437,7 +454,7 @@ def test_capability_add_remove_all_capabilities_and_formats(
     # Removing non-enabled capability fails
     res_not_enabled = runner.invoke(
         main,
-        ["capability", "remove", "billing/invoices", "bi", "--path", str(repo)],
+        ["product", "capability", "remove", "billing/invoices", "bi", "--path", str(repo)],
     )
     assert res_not_enabled.exit_code == EXIT_VALIDATION_ERROR
 
@@ -445,7 +462,7 @@ def test_capability_add_remove_all_capabilities_and_formats(
     _add_product(runner, repo, "sales/only_ing", "--no-transform", "--no-export")
     res_last = runner.invoke(
         main,
-        ["capability", "remove", "sales/only_ing", "ingestion", "--path", str(repo)],
+        ["product", "capability", "remove", "sales/only_ing", "ingestion", "--path", str(repo)],
     )
     assert res_last.exit_code == EXIT_VALIDATION_ERROR
     assert "at least one capability" in res_last.output.lower()
@@ -477,7 +494,16 @@ def test_capability_interactive_prompts_for_all_types(
     monkeypatch.setattr("dpf.ux.Prompt.ask", lambda *a, **kw: next(ing_prompts))
     assert (
         runner.invoke(
-            main, ["capability", "add", "billing/invoices", "--interactive", "--path", str(repo)]
+            main,
+            [
+                "product",
+                "capability",
+                "add",
+                "billing/invoices",
+                "--interactive",
+                "--path",
+                str(repo),
+            ],
         ).exit_code
         == 0
     )
@@ -487,7 +513,16 @@ def test_capability_interactive_prompts_for_all_types(
     monkeypatch.setattr("dpf.ux.Prompt.ask", lambda *a, **kw: next(tr_prompts))
     assert (
         runner.invoke(
-            main, ["capability", "add", "billing/invoices", "--interactive", "--path", str(repo)]
+            main,
+            [
+                "product",
+                "capability",
+                "add",
+                "billing/invoices",
+                "--interactive",
+                "--path",
+                str(repo),
+            ],
         ).exit_code
         == 0
     )
@@ -495,7 +530,8 @@ def test_capability_interactive_prompts_for_all_types(
     # Add a second mart so export prompt uses select_one across multiple marts
     assert (
         runner.invoke(
-            main, ["mart", "add", "billing/invoices", "mart_inv_two", "--path", str(repo)]
+            main,
+            ["product", "mart", "add", "billing/invoices", "mart_inv_two", "--path", str(repo)],
         ).exit_code
         == 0
     )
@@ -507,7 +543,16 @@ def test_capability_interactive_prompts_for_all_types(
     monkeypatch.setattr("dpf.ux.Prompt.ask", lambda *a, **kw: next(exp_prompts))
     assert (
         runner.invoke(
-            main, ["capability", "add", "billing/invoices", "--interactive", "--path", str(repo)]
+            main,
+            [
+                "product",
+                "capability",
+                "add",
+                "billing/invoices",
+                "--interactive",
+                "--path",
+                str(repo),
+            ],
         ).exit_code
         == 0
     )
@@ -517,7 +562,16 @@ def test_capability_interactive_prompts_for_all_types(
     monkeypatch.setattr("dpf.ux.Prompt.ask", lambda *a, **kw: next(api_prompts))
     assert (
         runner.invoke(
-            main, ["capability", "add", "billing/invoices", "--interactive", "--path", str(repo)]
+            main,
+            [
+                "product",
+                "capability",
+                "add",
+                "billing/invoices",
+                "--interactive",
+                "--path",
+                str(repo),
+            ],
         ).exit_code
         == 0
     )
@@ -528,7 +582,15 @@ def test_capability_interactive_prompts_for_all_types(
     assert (
         runner.invoke(
             main,
-            ["capability", "remove", "billing/invoices", "--interactive", "--path", str(repo)],
+            [
+                "product",
+                "capability",
+                "remove",
+                "billing/invoices",
+                "--interactive",
+                "--path",
+                str(repo),
+            ],
         ).exit_code
         == 0
     )
@@ -537,14 +599,30 @@ def test_capability_interactive_prompts_for_all_types(
     assert (
         runner.invoke(
             main,
-            ["capability", "add", "billing/invoices", "--non-interactive", "--path", str(repo)],
+            [
+                "product",
+                "capability",
+                "add",
+                "billing/invoices",
+                "--non-interactive",
+                "--path",
+                str(repo),
+            ],
         ).exit_code
         != 0
     )
     assert (
         runner.invoke(
             main,
-            ["capability", "remove", "billing/invoices", "--non-interactive", "--path", str(repo)],
+            [
+                "product",
+                "capability",
+                "remove",
+                "billing/invoices",
+                "--non-interactive",
+                "--path",
+                str(repo),
+            ],
         ).exit_code
         != 0
     )
@@ -559,10 +637,64 @@ def test_update_command_flags_and_interactive(
     _add_product(runner, repo, "core/users")
     _add_product(runner, repo, "billing/invoices")
 
-    # Flag-driven update: metadata, tags, consumes, add bi+api, update schedule
+    # Add bi, api, and consume via canonical subcommands; update metadata + schedule
+    assert (
+        runner.invoke(
+            main,
+            [
+                "product",
+                "capability",
+                "add",
+                "billing/invoices",
+                "bi",
+                "--bi-title",
+                "Invoices BI",
+                "--bi-port",
+                "8505",
+                "--no-install",
+                "--path",
+                str(repo),
+            ],
+        ).exit_code
+        == 0
+    )
+    assert (
+        runner.invoke(
+            main,
+            [
+                "product",
+                "capability",
+                "add",
+                "billing/invoices",
+                "api",
+                "--api-port",
+                "8005",
+                "--no-install",
+                "--path",
+                str(repo),
+            ],
+        ).exit_code
+        == 0
+    )
+    assert (
+        runner.invoke(
+            main,
+            [
+                "product",
+                "consume",
+                "add",
+                "billing/invoices",
+                "core/users.mart_users",
+                "--path",
+                str(repo),
+            ],
+        ).exit_code
+        == 0
+    )
     res = runner.invoke(
         main,
         [
+            "product",
             "update",
             "billing/invoices",
             "--owner",
@@ -571,31 +703,19 @@ def test_update_command_flags_and_interactive(
             "tier-1",
             "--remove-tag",
             "core",
-            "--add-consume",
-            "core/users.mart_users",
-            "--add-capability",
-            "bi",
-            "--bi-title",
-            "Invoices BI",
-            "--bi-port",
-            "8505",
-            "--add-capability",
-            "api",
-            "--api-port",
-            "8005",
             "--schedule",
             "*/15 * * * *",
-            "--no-install",
             "--path",
             str(repo),
         ],
     )
     assert res.exit_code == 0, res.output
 
-    # Update settings of existing bi/api/ingestion & remove consume
+    # Update settings of existing bi/api/ingestion
     res_patch = runner.invoke(
         main,
         [
+            "product",
             "update",
             "billing/invoices",
             "--bi-port",
@@ -608,8 +728,6 @@ def test_update_command_flags_and_interactive(
             "New API",
             "--schedule",
             "",
-            "--remove-consume",
-            "core/users.mart_users",
             "--no-sync",
             "--path",
             str(repo),
@@ -627,36 +745,30 @@ def test_update_command_flags_and_interactive(
     assert "title" not in dp["capabilities"]["bi"]
     assert dp["capabilities"]["api"]["title"] == "New API"
     assert "schedule" not in dp["capabilities"]["ingestion"]
-    assert "consumes" not in dp
 
-    # Error cases: non-interactive without flags, missing product, unknown tag/consume/cap update
-    assert (
-        runner.invoke(
-            main, ["update", "billing/invoices", "--non-interactive", "--path", str(repo)]
-        ).exit_code
-        != 0
-    )
-    assert (
-        runner.invoke(
-            main, ["update", "--non-interactive", "--path", str(repo)]
-        ).exit_code
-        != 0
-    )
+    # Error cases: non-interactive without flags, missing product, unknown tag
     assert (
         runner.invoke(
             main,
-            ["update", "billing/invoices", "--remove-tag", "missing", "--path", str(repo)],
+            ["product", "update", "billing/invoices", "--non-interactive", "--path", str(repo)],
         ).exit_code
-        == EXIT_VALIDATION_ERROR
+        != 0
+    )
+    assert (
+        runner.invoke(
+            main, ["product", "update", "--non-interactive", "--path", str(repo)]
+        ).exit_code
+        != 0
     )
     assert (
         runner.invoke(
             main,
             [
+                "product",
                 "update",
                 "billing/invoices",
-                "--remove-consume",
-                "core/users.mart_users",
+                "--remove-tag",
+                "missing",
                 "--path",
                 str(repo),
             ],
@@ -664,20 +776,21 @@ def test_update_command_flags_and_interactive(
         == EXIT_VALIDATION_ERROR
     )
 
-    # Interactive update with omitted PRODUCT (prompts select_one -> prompt_update_options)
-    # Remove bi via interactive checklist, keep others, add consume core/users.mart_users
+    # Interactive update with omitted PRODUCT (prompts select_one -> slim prompt_update_options)
     upd_prompts = iter(
         [
             "billing/invoices",
             "@billing/v2",
             "tier-1,finance",
-            "ingestion,transformation,export",
-            "core/users.mart_users",
+            "0 * * * *",
+            "Invoices BI v2",
+            "8512",
+            "Invoices API v2",
+            "8012",
         ]
     )
     monkeypatch.setattr("dpf.ux.Prompt.ask", lambda *a, **kw: next(upd_prompts))
-    monkeypatch.setattr("dpf.ux.Confirm.ask", lambda *a, **kw: False)
-    res_int = runner.invoke(main, ["update", "--interactive", "--path", str(repo)])
+    res_int = runner.invoke(main, ["product", "update", "--interactive", "--path", str(repo)])
     assert res_int.exit_code == 0, res_int.output
     dp_after = yaml.safe_load(
         (repo / "products" / "billing" / "invoices" / "data-product.yaml").read_text(
@@ -685,10 +798,12 @@ def test_update_command_flags_and_interactive(
         )
     )
     assert dp_after["metadata"]["owner"] == "@billing/v2"
-    assert dp_after["consumes"] == ["core/users.mart_users"]
-    assert "bi" not in dp_after["capabilities"]
+    assert dp_after["metadata"]["tags"] == ["tier-1", "finance"]
+    assert dp_after["capabilities"]["ingestion"]["schedule"] == "0 * * * *"
+    assert dp_after["capabilities"]["bi"]["port"] == 8512
+    assert dp_after["capabilities"]["api"]["port"] == 8012
 
-    # Interactive update adding transformation + export together
+    # Interactive update on BI-only product skips ingestion/api prompts cleanly
     _add_product(
         runner,
         repo,
@@ -700,24 +815,19 @@ def test_update_command_flags_and_interactive(
         "--consume",
         "core/users.mart_users",
     )
-    upd_add_prompts = iter(
+    upd_bi_prompts = iter(
         [
             "@analytics/team",
-            "core",
-            "transformation,export,bi",
-            "mart_bi_only",
-            "mart_bi_only",
-            "bi-only-exp",
-            "filesystem",
-            "parquet",
-            "core/users.mart_users",
+            "core,bi",
+            "BI Only Title",
+            "8515",
         ]
     )
-    monkeypatch.setattr("dpf.ux.Prompt.ask", lambda *a, **kw: next(upd_add_prompts))
-    res_combo = runner.invoke(
-        main, ["update", "analytics/bi_only", "--interactive", "--path", str(repo)]
+    monkeypatch.setattr("dpf.ux.Prompt.ask", lambda *a, **kw: next(upd_bi_prompts))
+    res_bi_only = runner.invoke(
+        main, ["product", "update", "analytics/bi_only", "--interactive", "--path", str(repo)]
     )
-    assert res_combo.exit_code == 0, res_combo.output
+    assert res_bi_only.exit_code == 0, res_bi_only.output
 
 
 def test_mart_consume_source_and_export_target_commands(
@@ -732,32 +842,37 @@ def test_mart_consume_source_and_export_target_commands(
     # 1. Mart lifecycle
     assert (
         runner.invoke(
-            main, ["mart", "add", "billing/invoices", "mart_summary", "--path", str(repo)]
+            main,
+            ["product", "mart", "add", "billing/invoices", "mart_summary", "--path", str(repo)],
         ).exit_code
         == 0
     )
     assert (
         runner.invoke(
-            main, ["mart", "add", "billing/invoices", "mart_summary", "--path", str(repo)]
+            main,
+            ["product", "mart", "add", "billing/invoices", "mart_summary", "--path", str(repo)],
         ).exit_code
         == EXIT_VALIDATION_ERROR
     )
     assert (
         runner.invoke(
-            main, ["mart", "remove", "billing/invoices", "mart_summary", "--path", str(repo)]
+            main,
+            ["product", "mart", "remove", "billing/invoices", "mart_summary", "--path", str(repo)],
         ).exit_code
         == 0
     )
     assert (
         runner.invoke(
-            main, ["mart", "remove", "billing/invoices", "mart_summary", "--path", str(repo)]
+            main,
+            ["product", "mart", "remove", "billing/invoices", "mart_summary", "--path", str(repo)],
         ).exit_code
         == EXIT_VALIDATION_ERROR
     )
     # Cannot remove mart_invoices because export target references it
     assert (
         runner.invoke(
-            main, ["mart", "remove", "billing/invoices", "mart_invoices", "--path", str(repo)]
+            main,
+            ["product", "mart", "remove", "billing/invoices", "mart_invoices", "--path", str(repo)],
         ).exit_code
         == EXIT_VALIDATION_ERROR
     )
@@ -767,6 +882,7 @@ def test_mart_consume_source_and_export_target_commands(
         runner.invoke(
             main,
             [
+                "product",
                 "consume",
                 "add",
                 "billing/invoices",
@@ -781,6 +897,7 @@ def test_mart_consume_source_and_export_target_commands(
         runner.invoke(
             main,
             [
+                "product",
                 "consume",
                 "add",
                 "billing/invoices",
@@ -795,6 +912,7 @@ def test_mart_consume_source_and_export_target_commands(
         runner.invoke(
             main,
             [
+                "product",
                 "consume",
                 "remove",
                 "billing/invoices",
@@ -809,6 +927,7 @@ def test_mart_consume_source_and_export_target_commands(
         runner.invoke(
             main,
             [
+                "product",
                 "consume",
                 "remove",
                 "billing/invoices",
@@ -825,25 +944,45 @@ def test_mart_consume_source_and_export_target_commands(
     monkeypatch.setattr("dpf.ux.Prompt.ask", lambda *a, **kw: next(c_prompts))
     assert (
         runner.invoke(
-            main, ["consume", "add", "billing/invoices", "--interactive", "--path", str(repo)]
+            main,
+            ["product", "consume", "add", "billing/invoices", "--interactive", "--path", str(repo)],
         ).exit_code
         == 0
     )
     assert (
         runner.invoke(
-            main, ["consume", "remove", "billing/invoices", "--interactive", "--path", str(repo)]
+            main,
+            [
+                "product",
+                "consume",
+                "remove",
+                "billing/invoices",
+                "--interactive",
+                "--path",
+                str(repo),
+            ],
         ).exit_code
         == 0
     )
     assert (
         runner.invoke(
-            main, ["consume", "remove", "billing/invoices", "--interactive", "--path", str(repo)]
+            main,
+            [
+                "product",
+                "consume",
+                "remove",
+                "billing/invoices",
+                "--interactive",
+                "--path",
+                str(repo),
+            ],
         ).exit_code
         == EXIT_VALIDATION_ERROR
     )
     assert (
         runner.invoke(
-            main, ["consume", "add", "billing/invoices", "bad_ref", "--path", str(repo)]
+            main,
+            ["product", "consume", "add", "billing/invoices", "bad_ref", "--path", str(repo)],
         ).exit_code
         == EXIT_VALIDATION_ERROR
     )
@@ -852,7 +991,15 @@ def test_mart_consume_source_and_export_target_commands(
     assert (
         runner.invoke(
             main,
-            ["source", "add-resource", "billing/invoices", "credit_notes", "--path", str(repo)],
+            [
+                "product",
+                "source",
+                "add-resource",
+                "billing/invoices",
+                "credit_notes",
+                "--path",
+                str(repo),
+            ],
         ).exit_code
         == 0
     )
@@ -862,7 +1009,15 @@ def test_mart_consume_source_and_export_target_commands(
     assert (
         runner.invoke(
             main,
-            ["source", "add-resource", "billing/invoices", "credit_notes", "--path", str(repo)],
+            [
+                "product",
+                "source",
+                "add-resource",
+                "billing/invoices",
+                "credit_notes",
+                "--path",
+                str(repo),
+            ],
         ).exit_code
         == EXIT_VALIDATION_ERROR
     )
@@ -870,6 +1025,7 @@ def test_mart_consume_source_and_export_target_commands(
         runner.invoke(
             main,
             [
+                "product",
                 "source",
                 "add",
                 "billing/invoices",
@@ -890,7 +1046,7 @@ def test_mart_consume_source_and_export_target_commands(
     # Multi-source disambiguation error when --source omitted on add-resource
     res_ambig = runner.invoke(
         main,
-        ["source", "add-resource", "billing/invoices", "refunds", "--path", str(repo)],
+        ["product", "source", "add-resource", "billing/invoices", "refunds", "--path", str(repo)],
     )
     assert res_ambig.exit_code == EXIT_VALIDATION_ERROR
     assert "multiple ingestion sources" in res_ambig.output
@@ -899,6 +1055,7 @@ def test_mart_consume_source_and_export_target_commands(
         runner.invoke(
             main,
             [
+                "product",
                 "source",
                 "add-resource",
                 "billing/invoices",
@@ -914,7 +1071,15 @@ def test_mart_consume_source_and_export_target_commands(
     assert (
         runner.invoke(
             main,
-            ["source", "remove-resource", "billing/invoices", "credit_notes", "--path", str(repo)],
+            [
+                "product",
+                "source",
+                "remove-resource",
+                "billing/invoices",
+                "credit_notes",
+                "--path",
+                str(repo),
+            ],
         ).exit_code
         == 0
     )
@@ -922,6 +1087,7 @@ def test_mart_consume_source_and_export_target_commands(
     res_rm_src = runner.invoke(
         main,
         [
+            "product",
             "source",
             "remove",
             "billing/invoices",
@@ -936,7 +1102,7 @@ def test_mart_consume_source_and_export_target_commands(
     assert (
         runner.invoke(
             main,
-            ["source", "remove", "billing/invoices", "stripe", "--path", str(repo)],
+            ["product", "source", "remove", "billing/invoices", "stripe", "--path", str(repo)],
         ).exit_code
         == EXIT_VALIDATION_ERROR
     )
@@ -946,6 +1112,7 @@ def test_mart_consume_source_and_export_target_commands(
         runner.invoke(
             main,
             [
+                "product",
                 "export-target",
                 "add",
                 "billing/invoices",
@@ -969,6 +1136,7 @@ def test_mart_consume_source_and_export_target_commands(
         runner.invoke(
             main,
             [
+                "product",
                 "export-target",
                 "add",
                 "billing/invoices",
@@ -984,7 +1152,15 @@ def test_mart_consume_source_and_export_target_commands(
     assert (
         runner.invoke(
             main,
-            ["export-target", "remove", "billing/invoices", "crm-webhook", "--path", str(repo)],
+            [
+                "product",
+                "export-target",
+                "remove",
+                "billing/invoices",
+                "crm-webhook",
+                "--path",
+                str(repo),
+            ],
         ).exit_code
         == 0
     )
@@ -993,6 +1169,7 @@ def test_mart_consume_source_and_export_target_commands(
         runner.invoke(
             main,
             [
+                "product",
                 "export-target",
                 "remove",
                 "billing/invoices",
@@ -1023,14 +1200,15 @@ def test_remove_product_and_error_guards(
 
     # Cannot remove core/users while analytics/retention consumes its mart
     res_dep = runner.invoke(
-        main, ["remove", "core/users", "--yes", "--json", "--path", str(repo)]
+        main, ["product", "remove", "core/users", "--yes", "--json", "--path", str(repo)]
     )
     assert res_dep.exit_code == EXIT_VALIDATION_ERROR
     assert json.loads(res_dep.output)["policy_violations"]
 
     # Remove analytics/retention dry-run leaves everything intact
     res_dry = runner.invoke(
-        main, ["remove", "analytics/retention", "--dry-run", "--diff", "--path", str(repo)]
+        main,
+        ["product", "remove", "analytics/retention", "--dry-run", "--diff", "--path", str(repo)],
     )
     assert res_dry.exit_code == 0, res_dry.output
     assert (repo / "products" / "analytics" / "retention" / "data-product.yaml").is_file()
@@ -1038,7 +1216,7 @@ def test_remove_product_and_error_guards(
     # Interactive cancel on remove
     monkeypatch.setattr("dpf.ux.Confirm.ask", lambda *a, **kw: False)
     res_cancel = runner.invoke(
-        main, ["remove", "analytics/retention", "--interactive", "--path", str(repo)]
+        main, ["product", "remove", "analytics/retention", "--interactive", "--path", str(repo)]
     )
     assert res_cancel.exit_code == 0
     assert "Cancelled" in res_cancel.output
@@ -1047,7 +1225,7 @@ def test_remove_product_and_error_guards(
     # Remove analytics/retention safely (default preserves user files, prunes managed + workflow)
     monkeypatch.setattr("dpf.ux.Confirm.ask", lambda *a, **kw: True)
     res_rm_safe = runner.invoke(
-        main, ["remove", "analytics/retention", "--interactive", "--path", str(repo)]
+        main, ["product", "remove", "analytics/retention", "--interactive", "--path", str(repo)]
     )
     assert res_rm_safe.exit_code == 0, res_rm_safe.output
     assert not (repo / "products" / "analytics" / "retention" / "data-product.yaml").exists()
@@ -1066,7 +1244,16 @@ def test_remove_product_and_error_guards(
     # Now core/users can be removed completely with --delete-files
     res_rm_all = runner.invoke(
         main,
-        ["remove", "core/users", "--delete-files", "--yes", "--json", "--path", str(repo)],
+        [
+            "product",
+            "remove",
+            "core/users",
+            "--delete-files",
+            "--yes",
+            "--json",
+            "--path",
+            str(repo),
+        ],
     )
     assert res_rm_all.exit_code == 0, res_rm_all.output
     assert not (repo / "products" / "core" / "users").exists()
@@ -1075,28 +1262,50 @@ def test_remove_product_and_error_guards(
 
     # Ejected product guard: blocks mutations, allows remove
     _add_product(runner, repo, "sales/ejected_prod")
-    assert runner.invoke(main, ["eject", "sales/ejected_prod", "--path", str(repo)]).exit_code == 0
+    assert (
+        runner.invoke(
+            main, ["product", "eject", "sales/ejected_prod", "--path", str(repo)]
+        ).exit_code
+        == 0
+    )
     res_ej = runner.invoke(
         main,
-        ["capability", "add", "sales/ejected_prod", "bi", "--path", str(repo)],
+        ["product", "capability", "add", "sales/ejected_prod", "bi", "--path", str(repo)],
     )
     assert res_ej.exit_code == EXIT_VALIDATION_ERROR
     assert "ejected" in res_ej.output.lower()
     assert (
         runner.invoke(
             main,
-            ["remove", "sales/ejected_prod", "--delete-files", "--yes", "--path", str(repo)],
+            [
+                "product",
+                "remove",
+                "sales/ejected_prod",
+                "--delete-files",
+                "--yes",
+                "--path",
+                str(repo),
+            ],
         ).exit_code
         == 0
     )
 
     # Missing product / missing workspace errors across outputs
     res_missing = runner.invoke(
-        main, ["capability", "add", "missing/prod", "bi", "--path", str(repo)]
+        main, ["product", "capability", "add", "missing/prod", "bi", "--path", str(repo)]
     )
     assert res_missing.exit_code == EXIT_RUNTIME_ERROR
     res_no_ws = runner.invoke(
-        main, ["remove", "missing/prod", "--yes", "--json", "--path", str(tmp_path / "nowhere")]
+        main,
+        [
+            "product",
+            "remove",
+            "missing/prod",
+            "--yes",
+            "--json",
+            "--path",
+            str(tmp_path / "nowhere"),
+        ],
     )
     assert res_no_ws.exit_code == EXIT_RUNTIME_ERROR
     assert json.loads(res_no_ws.output)["ok"] is False
@@ -1128,13 +1337,13 @@ def test_lifecycle_edge_cases_and_full_branch_coverage(
     # Interactive update on repo with no products & missing repo
     assert (
         runner.invoke(
-            main, ["update", "--interactive", "--path", str(empty_repo)]
+            main, ["product", "update", "--interactive", "--path", str(empty_repo)]
         ).exit_code
         != 0
     )
     assert (
         runner.invoke(
-            main, ["update", "--interactive", "--path", str(tmp_path / "no_plat")]
+            main, ["product", "update", "--interactive", "--path", str(tmp_path / "no_plat")]
         ).exit_code
         != 0
     )
@@ -1160,7 +1369,8 @@ def test_lifecycle_edge_cases_and_full_branch_coverage(
     monkeypatch.setattr("dpf.ux.Confirm.ask", lambda *a, **kw: False)
     assert (
         runner.invoke(
-            main, ["capability", "add", "sales/orders", "--interactive", "--path", str(repo)]
+            main,
+            ["product", "capability", "add", "sales/orders", "--interactive", "--path", str(repo)],
         ).exit_code
         == 0
     )
@@ -1168,7 +1378,16 @@ def test_lifecycle_edge_cases_and_full_branch_coverage(
     # Table-mode orphan warning when removing capability with --no-prune
     res_no_prune_tbl = runner.invoke(
         main,
-        ["capability", "remove", "sales/orders", "bi", "--no-prune", "--path", str(repo)],
+        [
+            "product",
+            "capability",
+            "remove",
+            "sales/orders",
+            "bi",
+            "--no-prune",
+            "--path",
+            str(repo),
+        ],
     )
     assert res_no_prune_tbl.exit_code == 0, res_no_prune_tbl.output
     assert "Orphaned managed files" in res_no_prune_tbl.output
@@ -1178,6 +1397,7 @@ def test_lifecycle_edge_cases_and_full_branch_coverage(
     res_tr = runner.invoke(
         main,
         [
+            "product",
             "capability",
             "add",
             "sales/orders",
@@ -1195,7 +1415,15 @@ def test_lifecycle_edge_cases_and_full_branch_coverage(
     assert (
         runner.invoke(
             main,
-            ["capability", "remove", "sales/orders", "transformation", "--path", str(repo)],
+            [
+                "product",
+                "capability",
+                "remove",
+                "sales/orders",
+                "transformation",
+                "--path",
+                str(repo),
+            ],
         ).exit_code
         == 0
     )
@@ -1203,18 +1431,28 @@ def test_lifecycle_edge_cases_and_full_branch_coverage(
     # Consume missing args (non-interactive) + no additional upstreams (interactive)
     assert (
         runner.invoke(
-            main, ["consume", "add", "sales/orders", "--non-interactive", "--path", str(repo)]
+            main,
+            ["product", "consume", "add", "sales/orders", "--non-interactive", "--path", str(repo)],
         ).exit_code
         != 0
     )
     assert (
         runner.invoke(
-            main, ["consume", "remove", "sales/orders", "--non-interactive", "--path", str(repo)]
+            main,
+            [
+                "product",
+                "consume",
+                "remove",
+                "sales/orders",
+                "--non-interactive",
+                "--path",
+                str(repo),
+            ],
         ).exit_code
         != 0
     )
     res_no_more = runner.invoke(
-        main, ["consume", "add", "sales/orders", "--interactive", "--path", str(repo)]
+        main, ["product", "consume", "add", "sales/orders", "--interactive", "--path", str(repo)]
     )
     assert res_no_more.exit_code == EXIT_VALIDATION_ERROR
     assert "No additional upstream marts" in res_no_more.output
@@ -1225,7 +1463,7 @@ def test_lifecycle_edge_cases_and_full_branch_coverage(
     symlink_file.symlink_to(orders_dir / "data-product.yaml")
     assert (
         runner.invoke(
-            main, ["remove", "sales/orders", "--dry-run", "--path", str(repo)]
+            main, ["product", "remove", "sales/orders", "--dry-run", "--path", str(repo)]
         ).exit_code
         == 0
     )
@@ -1256,14 +1494,15 @@ def test_lifecycle_edge_cases_and_full_branch_coverage(
     # Add ingestion + export to sales/orders and exercise multi-source / resource / update edges
     assert (
         runner.invoke(
-            main, ["capability", "add", "sales/orders", "ingestion", "--path", str(repo)]
+            main,
+            ["product", "capability", "add", "sales/orders", "ingestion", "--path", str(repo)],
         ).exit_code
         == 0
     )
     assert (
         runner.invoke(
             main,
-            ["source", "add", "sales/orders", "src_two", "--path", str(repo)],
+            ["product", "source", "add", "sales/orders", "src_two", "--path", str(repo)],
         ).exit_code
         == 0
     )
@@ -1271,7 +1510,7 @@ def test_lifecycle_edge_cases_and_full_branch_coverage(
     assert (
         runner.invoke(
             main,
-            ["source", "add", "sales/orders", "src_three", "--path", str(repo)],
+            ["product", "source", "add", "sales/orders", "src_three", "--path", str(repo)],
         ).exit_code
         == 0
     )
@@ -1279,7 +1518,7 @@ def test_lifecycle_edge_cases_and_full_branch_coverage(
     assert (
         runner.invoke(
             main,
-            ["source", "add", "sales/orders", "src_two", "--path", str(repo)],
+            ["product", "source", "add", "sales/orders", "src_two", "--path", str(repo)],
         ).exit_code
         == EXIT_VALIDATION_ERROR
     )
@@ -1295,6 +1534,7 @@ def test_lifecycle_edge_cases_and_full_branch_coverage(
     res_last_res = runner.invoke(
         main,
         [
+            "product",
             "source",
             "remove-resource",
             "sales/orders",
@@ -1335,7 +1575,8 @@ def test_lifecycle_edge_cases_and_full_branch_coverage(
     # Add transformation first so removing consumes does not violate API mart requirement
     assert (
         runner.invoke(
-            main, ["capability", "add", "sales/orders", "transformation", "--path", str(repo)]
+            main,
+            ["product", "capability", "add", "sales/orders", "transformation", "--path", str(repo)],
         ).exit_code
         == 0
     )
@@ -1350,40 +1591,56 @@ def test_lifecycle_edge_cases_and_full_branch_coverage(
     # Remove nonexistent export target error
     assert (
         runner.invoke(
-            main, ["capability", "add", "sales/orders", "export", "--path", str(repo)]
+            main, ["product", "capability", "add", "sales/orders", "export", "--path", str(repo)]
         ).exit_code
         == 0
     )
     with pytest.raises(LifecycleError):
         remove_export_target(repo, "sales/orders", "does-not-exist")
 
-    # Append a 2nd consume ref via consume add and via update_product, plus invalid remove_consume
+    # Append a 2nd consume ref via product consume add and via update_product, plus invalid remove
     _add_product(runner, repo, "core/extra", "--no-ingest", "--no-export")
     assert (
         runner.invoke(
             main,
-            ["consume", "add", "sales/orders", "core/extra.mart_extra", "--path", str(repo)],
+            [
+                "product",
+                "consume",
+                "add",
+                "sales/orders",
+                "core/extra.mart_extra",
+                "--path",
+                str(repo),
+            ],
         ).exit_code
         == 0
     )
     assert (
         runner.invoke(
             main,
-            ["consume", "remove", "sales/orders", "bad-ref", "--path", str(repo)],
+            ["product", "consume", "remove", "sales/orders", "bad-ref", "--path", str(repo)],
         ).exit_code
         == EXIT_VALIDATION_ERROR
     )
     assert (
         runner.invoke(
             main,
-            ["consume", "remove", "sales/orders", "core/extra.mart_extra", "--path", str(repo)],
+            [
+                "product",
+                "consume",
+                "remove",
+                "sales/orders",
+                "core/extra.mart_extra",
+                "--path",
+                str(repo),
+            ],
         ).exit_code
         == 0
     )
     res_add2 = update_product(repo, "sales/orders", add_consumes=["core/extra.mart_extra"])
     assert res_add2.product_id == "sales/orders"
 
-    # update --add-capability transformation --add-capability export together via flags
+    # product capability add transformation + export via flags
     _add_product(
         runner,
         repo,
@@ -1395,22 +1652,40 @@ def test_lifecycle_edge_cases_and_full_branch_coverage(
         "--consume",
         "core/base.mart_base",
     )
-    res_flag_combo = runner.invoke(
-        main,
-        [
-            "update",
-            "analytics/combo",
-            "--add-capability",
-            "transformation",
-            "--add-capability",
-            "export",
-            "--mart-name",
-            "mart_combo_custom",
-            "--path",
-            str(repo),
-        ],
+    assert (
+        runner.invoke(
+            main,
+            [
+                "product",
+                "capability",
+                "add",
+                "analytics/combo",
+                "transformation",
+                "--mart-name",
+                "mart_combo_custom",
+                "--no-install",
+                "--path",
+                str(repo),
+            ],
+        ).exit_code
+        == 0
     )
-    assert res_flag_combo.exit_code == 0, res_flag_combo.output
+    assert (
+        runner.invoke(
+            main,
+            [
+                "product",
+                "capability",
+                "add",
+                "analytics/combo",
+                "export",
+                "--no-install",
+                "--path",
+                str(repo),
+            ],
+        ).exit_code
+        == 0
+    )
 
     # Corrupt manifest triggers discover_products ValueError inside _resolve_product_arg
     bad_repo = tmp_path / "bad_repo"
@@ -1419,7 +1694,10 @@ def test_lifecycle_edge_cases_and_full_branch_coverage(
     bad_manifest.parent.mkdir(parents=True)
     bad_manifest.write_text("- not-a-dict\n", encoding="utf-8")
     assert (
-        runner.invoke(main, ["update", "--interactive", "--path", str(bad_repo)]).exit_code != 0
+        runner.invoke(
+            main, ["product", "update", "--interactive", "--path", str(bad_repo)]
+        ).exit_code
+        != 0
     )
 
 
@@ -1482,7 +1760,15 @@ def test_remove_root_and_single_segment_adopted_products_safety(tmp_path: Path) 
 
     res_del = runner.invoke(
         main,
-        ["remove", "core/core_analytics", "--delete-files", "-y", "--path", str(root_repo)],
+        [
+            "product",
+            "remove",
+            "core/core_analytics",
+            "--delete-files",
+            "-y",
+            "--path",
+            str(root_repo),
+        ],
     )
     assert res_del.exit_code == EXIT_VALIDATION_ERROR
     assert (root_repo / "platform.yaml").is_file()
@@ -1492,7 +1778,7 @@ def test_remove_root_and_single_segment_adopted_products_safety(tmp_path: Path) 
     # Removing without --delete-files deletes only data-product.yaml and keeps repo files
     res_unlink = runner.invoke(
         main,
-        ["remove", "core/core_analytics", "-y", "--no-sync", "--path", str(root_repo)],
+        ["product", "remove", "core/core_analytics", "-y", "--no-sync", "--path", str(root_repo)],
     )
     assert res_unlink.exit_code == 0, res_unlink.output
     assert not (root_repo / "data-product.yaml").exists()
@@ -1554,6 +1840,7 @@ def test_remove_root_and_single_segment_adopted_products_safety(tmp_path: Path) 
         res_sub = runner.invoke(
             main,
             [
+                "product",
                 "remove",
                 "core/jaffle_shop",
                 "--delete-files",

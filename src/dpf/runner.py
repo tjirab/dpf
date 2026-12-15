@@ -202,7 +202,7 @@ def resolve_python_executable(root: Path, override: str | None = None) -> str:
         return str(venv_py)
     raise FileNotFoundError(
         f"Workspace .venv not found at {venv_py}. "
-        f"Run `uv sync` in {root} (or run `dpf dev` without `--no-sync-deps`)."
+        f"Run `uv sync` in {root} (or run `dpf dev` without `--no-install`)."
     )
 
 
@@ -234,7 +234,7 @@ def ensure_product_environment(
                     f"Workspace .venv was not created at {venv_py} after `uv sync`."
                 )
         else:
-            hint = f"Run `uv sync` in {root} (or run `dpf dev` without `--no-sync-deps`)."
+            hint = f"Run `uv sync` in {root} (or run `dpf dev` without `--no-install`)."
             if not venv_py.is_file():
                 raise FileNotFoundError(f"Workspace .venv not found at {venv_py}. {hint}")
             raise RuntimeError(

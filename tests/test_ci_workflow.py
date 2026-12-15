@@ -192,7 +192,7 @@ def test_ci_workflow_dpf_check_and_affected_in_fresh_synthesized_workspace(tmp_p
         text=True,
     )
     assert affected_empty.returncode == 0, affected_empty.stderr
-    assert json.loads(affected_empty.stdout) == []
+    assert json.loads(affected_empty.stdout) == {"ok": True, "products": []}
 
     # Add a data product inside the fresh workspace and verify check + affected on git diff
     add_proc = subprocess.run(
@@ -201,6 +201,7 @@ def test_ci_workflow_dpf_check_and_affected_in_fresh_synthesized_workspace(tmp_p
             "run",
             "--no-sync",
             "dpf",
+            "product",
             "add",
             "billing/invoices",
             "--owner",
@@ -240,7 +241,7 @@ def test_ci_workflow_dpf_check_and_affected_in_fresh_synthesized_workspace(tmp_p
         text=True,
     )
     assert affected_product.returncode == 0, affected_product.stderr
-    assert json.loads(affected_product.stdout) == ["billing/invoices"]
+    assert json.loads(affected_product.stdout) == {"ok": True, "products": ["billing/invoices"]}
 
 
 def test_workspace_provider_toggles_and_custom_products_dir(tmp_path: Path) -> None:
@@ -255,11 +256,11 @@ def test_workspace_provider_toggles_and_custom_products_dir(tmp_path: Path) -> N
     plat["policies"]["fitnessFunctions"] = {"enabled": True, "failUnder": 80}
     plat_path.write_text(yaml.safe_dump(plat, sort_keys=False), encoding="utf-8")
 
-    # dpf add uses configured productsDir
+    # dpf product add uses configured productsDir
     assert (
         runner.invoke(
             main,
-            ["add", "billing/invoices", "--owner", "@acme/billing", "--path", str(repo)],
+            ["product", "add", "billing/invoices", "--owner", "@acme/billing", "--path", str(repo)],
         ).exit_code
         == 0
     )

@@ -1,4 +1,4 @@
-"""Workspace/product inspection (`dpf info`) and diagnostics (`dpf debug`)."""
+"""Workspace/product inspection (`dpf status`) and diagnostics (`dpf doctor`)."""
 
 from __future__ import annotations
 
@@ -30,8 +30,10 @@ from dpf.policy import PolicyViolation, validate_workspace
 from dpf.runner import collect_doctor_checks, required_packages_for_product
 from dpf.synthesizer import DriftIssue, check_managed_drift, find_orphaned_managed_files
 from dpf.upgrade import detect_editable_install
+from dpf.ux import EXIT_RUNTIME_ERROR, EXIT_VALIDATION_ERROR, build_status_rows
 
 CheckStatus = Literal["ok", "warn", "fail"]
+DoctorScope = Literal["all", "toolchain", "workspace", "product"]
 
 _SENSITIVE_ENV_RE = re.compile(
     r"(?:SECRET|TOKEN|PASSWORD|PASSWD|KEY|CREDENTIAL|AUTH)", re.IGNORECASE
@@ -44,7 +46,7 @@ _TRANSFORM_BINARIES: dict[str, str] = {
 
 @dataclass(frozen=True)
 class DiagnosticCheck:
-    """Single categorized diagnostic check produced by `dpf debug`."""
+    """Single categorized diagnostic check produced by `dpf doctor`."""
 
     category: str
     name: str
@@ -54,9 +56,10 @@ class DiagnosticCheck:
 
 
 @dataclass(frozen=True)
-class DebugReport:
-    """Structured diagnostic report produced by `dpf debug`."""
+class DoctorReport:
+    """Structured diagnostic report produced by `dpf doctor`."""
 
+    scope: DoctorScope
     environment: dict[str, Any]
     env_vars: dict[str, str]
     git: dict[str, Any]
@@ -69,13 +72,24 @@ class DebugReport:
         """Return True when no check has status 'fail'."""
         return all(c.status != "fail" for c in self.checks)
 
-    def to_dict(self) -> dict[str, Any]:
-        """Serialize the debug report to a JSON-compatible dictionary."""
+    @property
+    def exit_code(self) -> int:
+        """Return 0 when healthy, 2 for pure policy/drift failures, 1 for runtime/toolchain."""
+        if self.ok:
+            return 0
+        failing = [c for c in self.checks if c.status == "fail"]
+        if all(
+            c.category == "workspace" and c.name in {"policies", "managed drift"}
+            for c in failing
+        ):
+            return EXIT_VALIDATION_ERROR
+        return EXIT_RUNTIME_ERROR
+
+    def to_dict(self, *, full: bool = False) -> dict[str, Any]:
+        """Serialize the diagnostic report to a JSON-compatible dictionary."""
         payload: dict[str, Any] = {
             "ok": self.ok,
-            "environment": self.environment,
-            "env_vars": self.env_vars,
-            "git": self.git,
+            "scope": self.scope,
             "workspace": self.workspace,
             "checks": [
                 {
@@ -90,6 +104,10 @@ class DebugReport:
         }
         if self.product is not None:
             payload["product"] = self.product
+        if full:
+            payload["environment"] = self.environment
+            payload["env_vars"] = self.env_vars
+            payload["git"] = self.git
         return payload
 
 
@@ -163,26 +181,11 @@ def collect_git_info(root: Path) -> dict[str, Any]:
     }
 
 
-def collect_workspace_info(root: Path) -> dict[str, Any]:
-    """Collect dpf environment, registered plugins, and workspace platform metadata."""
-    plugins = [
-        {"group": item.group, "name": item.name, "source": item.source}
-        for item in list_registered_providers()
-    ]
-    info: dict[str, Any] = {
-        "environment": collect_environment_info(root),
-        "plugins": plugins,
-    }
-
-    if not (root / "platform.yaml").is_file():
-        info["workspace"] = {"initialized": False, "root": str(root)}
-        return info
-
-    platform = load_platform_config(root)
-    products = discover_products(root)
+def _build_workspace_metadata(
+    root: Path, platform: PlatformConfig, products: list[LoadedProduct]
+) -> dict[str, Any]:
     managed_count = sum(1 for p in products if p.manifest.managed)
-
-    info["workspace"] = {
+    return {
         "initialized": True,
         "root": str(root),
         "name": platform.metadata.name,
@@ -246,7 +249,66 @@ def collect_workspace_info(root: Path) -> dict[str, Any]:
         },
         "products": [p.manifest.qualified_id for p in products],
     }
+
+
+def collect_workspace_info(root: Path) -> dict[str, Any]:
+    """Collect dpf environment, registered plugins, and workspace platform metadata."""
+    plugins = [
+        {"group": item.group, "name": item.name, "source": item.source}
+        for item in list_registered_providers()
+    ]
+    info: dict[str, Any] = {
+        "environment": collect_environment_info(root),
+        "plugins": plugins,
+    }
+
+    if not (root / "platform.yaml").is_file():
+        info["workspace"] = {"initialized": False, "root": str(root)}
+        return info
+
+    platform = load_platform_config(root)
+    products = discover_products(root)
+    info["workspace"] = _build_workspace_metadata(root, platform, products)
     return info
+
+
+def collect_workspace_status(root: Path, *, include_platform: bool = False) -> dict[str, Any]:
+    """Collect workspace fleet summary, orphan count, and optional platform metadata."""
+    platform = load_platform_config(root)
+    products = discover_products(root)
+    violations = validate_workspace(platform, products)
+    wir, specs = resolve_workspace(platform, products, root=root)
+    drift_issues = check_managed_drift(root, specs)
+    orphans = find_orphaned_managed_files(root, specs, unmanaged_paths=wir.unmanaged_files)
+    rows = build_status_rows(
+        root,
+        platform,
+        products,
+        violations=violations,
+        drift_issues=drift_issues,
+    )
+
+    payload: dict[str, Any] = {
+        "ok": True,
+        "dpf_version": __version__,
+        "platform": platform.metadata.name,
+        "prod_engine": platform.defaults.prod_engine,
+        "orphaned_files_count": len(orphans),
+        "products": rows,
+    }
+    if include_platform:
+        ws_meta = _build_workspace_metadata(root, platform, products)
+        payload["api_version"] = ws_meta["api_version"]
+        payload["defaults"] = ws_meta["defaults"]
+        payload["providers"] = ws_meta["providers"]
+        payload["policies"] = ws_meta["policies"]
+        payload["product_counts"] = ws_meta["product_counts"]
+        payload["plugins"] = [
+            {"group": item.group, "name": item.name, "source": item.source}
+            for item in list_registered_providers()
+        ]
+        payload["environment"] = collect_environment_info(root)
+    return payload
 
 
 def _build_product_info(
@@ -414,39 +476,57 @@ def collect_product_info(root: Path, product_id: str) -> dict[str, Any]:
     return _build_product_info(root, platform, target, wir, violations, drift_issues)
 
 
-def collect_debug_report(
+def collect_doctor_report(
     root: Path,
     *,
     product_id: str | None = None,
+    scope: DoctorScope = "all",
     python_bin: str | None = None,
-) -> DebugReport:
+) -> DoctorReport:
     """Run toolchain, workspace, and optional product diagnostics without leaking secrets."""
+    if scope == "product" and product_id is None:
+        raise ValueError("Specify PRODUCT (<domain>/<name>) when using --scope product.")
+
     environment = collect_environment_info(root)
     env_vars = collect_safe_env_vars()
     git_info = collect_git_info(root)
-    checks: list[DiagnosticCheck] = [
-        DiagnosticCheck(
-            category="toolchain",
-            name=chk.name,
-            status="ok" if chk.ok else "fail",
-            detail=chk.detail,
-            hint=chk.hint,
+    checks: list[DiagnosticCheck] = []
+
+    if scope in ("all", "toolchain"):
+        checks.extend(
+            DiagnosticCheck(
+                category="toolchain",
+                name=chk.name,
+                status="ok" if chk.ok else "fail",
+                detail=chk.detail,
+                hint=chk.hint,
+            )
+            for chk in collect_doctor_checks(root, python_bin=python_bin)
         )
-        for chk in collect_doctor_checks(root, python_bin=python_bin)
-    ]
 
     platform_path = root / "platform.yaml"
+    if scope == "toolchain":
+        return DoctorReport(
+            scope=scope,
+            environment=environment,
+            env_vars=env_vars,
+            git=git_info,
+            checks=checks,
+            workspace={"initialized": platform_path.is_file(), "root": str(root)},
+        )
+
     if not platform_path.is_file():
         checks.append(
             DiagnosticCheck(
                 category="workspace",
                 name="platform.yaml",
-                status="fail" if product_id is not None else "warn",
+                status="fail" if (product_id is not None or scope == "product") else "warn",
                 detail=f"not found at {platform_path}",
                 hint="Run `dpf init` in this directory or pass `--path <monorepo-root>`.",
             )
         )
-        return DebugReport(
+        return DoctorReport(
+            scope=scope,
             environment=environment,
             env_vars=env_vars,
             git=git_info,
@@ -466,7 +546,8 @@ def collect_debug_report(
                 hint="Fix syntax/schema errors in platform.yaml.",
             )
         )
-        return DebugReport(
+        return DoctorReport(
+            scope=scope,
             environment=environment,
             env_vars=env_vars,
             git=git_info,
@@ -474,14 +555,15 @@ def collect_debug_report(
             workspace={"initialized": True, "valid": False, "error": str(exc)},
         )
 
-    checks.append(
-        DiagnosticCheck(
-            category="workspace",
-            name="platform.yaml",
-            status="ok",
-            detail=f"{platform.metadata.name} (prodEngine={platform.defaults.prod_engine})",
+    if scope in ("all", "workspace"):
+        checks.append(
+            DiagnosticCheck(
+                category="workspace",
+                name="platform.yaml",
+                status="ok",
+                detail=f"{platform.metadata.name} (prodEngine={platform.defaults.prod_engine})",
+            )
         )
-    )
 
     try:
         products = discover_products(root)
@@ -495,7 +577,8 @@ def collect_debug_report(
                 hint="Fix invalid data-product.yaml manifest(s).",
             )
         )
-        return DebugReport(
+        return DoctorReport(
+            scope=scope,
             environment=environment,
             env_vars=env_vars,
             git=git_info,
@@ -508,14 +591,15 @@ def collect_debug_report(
             },
         )
 
-    checks.append(
-        DiagnosticCheck(
-            category="workspace",
-            name="manifests",
-            status="ok",
-            detail=f"{len(products)} data product(s) discovered",
+    if scope in ("all", "workspace"):
+        checks.append(
+            DiagnosticCheck(
+                category="workspace",
+                name="manifests",
+                status="ok",
+                detail=f"{len(products)} data product(s) discovered",
+            )
         )
-    )
 
     violations = validate_workspace(platform, products)
     wir, specs = resolve_workspace(platform, products, root=root)
@@ -523,48 +607,49 @@ def collect_debug_report(
     orphans = find_orphaned_managed_files(root, specs, unmanaged_paths=wir.unmanaged_files)
     plugins = list_registered_providers()
 
-    checks.append(
-        DiagnosticCheck(
-            category="workspace",
-            name="policies",
-            status="ok" if not violations else "fail",
-            detail=(
-                "0 violation(s)"
-                if not violations
-                else f"{len(violations)} violation(s): "
-                + "; ".join(f"[{v.scope}] {v.message}" for v in violations[:3])
-            ),
-            hint="" if not violations else "Run `dpf check` for full policy details.",
+    if scope in ("all", "workspace"):
+        checks.append(
+            DiagnosticCheck(
+                category="workspace",
+                name="policies",
+                status="ok" if not violations else "fail",
+                detail=(
+                    "0 violation(s)"
+                    if not violations
+                    else f"{len(violations)} violation(s): "
+                    + "; ".join(f"[{v.scope}] {v.message}" for v in violations[:3])
+                ),
+                hint="" if not violations else "Run `dpf check` for full policy details.",
+            )
         )
-    )
-    checks.append(
-        DiagnosticCheck(
-            category="workspace",
-            name="managed drift",
-            status="ok" if not drift_issues else "fail",
-            detail=(
-                "clean"
-                if not drift_issues
-                else f"{len(drift_issues)} drifted file(s): "
-                + ", ".join(d.relative_path.as_posix() for d in drift_issues[:3])
-            ),
-            hint="" if not drift_issues else "Run `dpf sync` or `dpf check --diff`.",
+        checks.append(
+            DiagnosticCheck(
+                category="workspace",
+                name="managed drift",
+                status="ok" if not drift_issues else "fail",
+                detail=(
+                    "clean"
+                    if not drift_issues
+                    else f"{len(drift_issues)} drifted file(s): "
+                    + ", ".join(d.relative_path.as_posix() for d in drift_issues[:3])
+                ),
+                hint="" if not drift_issues else "Run `dpf sync` or `dpf check --diff`.",
+            )
         )
-    )
-    checks.append(
-        DiagnosticCheck(
-            category="workspace",
-            name="orphaned files",
-            status="ok" if not orphans else "warn",
-            detail=(
-                "none"
-                if not orphans
-                else f"{len(orphans)} orphaned file(s): "
-                + ", ".join(o.relative_path.as_posix() for o in orphans[:3])
-            ),
-            hint="" if not orphans else "Run `dpf sync --prune` to clean up.",
+        checks.append(
+            DiagnosticCheck(
+                category="workspace",
+                name="orphaned files",
+                status="ok" if not orphans else "warn",
+                detail=(
+                    "none"
+                    if not orphans
+                    else f"{len(orphans)} orphaned file(s): "
+                    + ", ".join(o.relative_path.as_posix() for o in orphans[:3])
+                ),
+                hint="" if not orphans else "Run `dpf sync --prune` to clean up.",
+            )
         )
-    )
 
     workspace_summary = {
         "initialized": True,
@@ -585,7 +670,7 @@ def collect_debug_report(
     }
 
     product_info: dict[str, Any] | None = None
-    if product_id is not None:
+    if product_id is not None and scope in ("all", "product"):
         target = next((p for p in products if p.manifest.qualified_id == product_id), None)
         if target is None:
             products_root = resolve_products_root(root, platform.defaults.products_dir)
@@ -598,7 +683,8 @@ def collect_debug_report(
                     hint="Run `dpf status` to list available products.",
                 )
             )
-            return DebugReport(
+            return DoctorReport(
+                scope=scope,
                 environment=environment,
                 env_vars=env_vars,
                 git=git_info,
@@ -653,7 +739,10 @@ def collect_debug_report(
                     hint=(
                         ""
                         if local_state["raw_schema_captured"]
-                        else f"Run `dpf dev {product_id}` or `dpf capture-schema {product_id}`."
+                        else (
+                            f"Run `dpf dev {product_id}` or "
+                            f"`dpf dev {product_id} --capture-schema-only`."
+                        )
                     ),
                 )
             )
@@ -699,7 +788,8 @@ def collect_debug_report(
                 )
             )
 
-    return DebugReport(
+    return DoctorReport(
+        scope=scope,
         environment=environment,
         env_vars=env_vars,
         git=git_info,

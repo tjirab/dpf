@@ -216,16 +216,18 @@ def test_fastapi_provider_end_to_end_cli_status_info_and_prune(tmp_path: Path) -
     )
     assert serving_row["capabilities"] == ["api:fastapi"]
 
-    ws_info_res = runner.invoke(main, ["info", "--path", str(repo)])
+    ws_info_res = runner.invoke(main, ["status", "--platform", "--path", str(repo)])
     assert ws_info_res.exit_code == 0
     assert "Provider (api)" in ws_info_res.output
 
-    prod_info_res = runner.invoke(main, ["info", "serving/invoices_api", "--path", str(repo)])
+    prod_info_res = runner.invoke(main, ["status", "serving/invoices_api", "--path", str(repo)])
     assert prod_info_res.exit_code == 0
     assert "api:fastapi (port 8080)" in prod_info_res.output
 
     prod_info_json = json.loads(
-        runner.invoke(main, ["info", "serving/invoices_api", "--json", "--path", str(repo)]).output
+        runner.invoke(
+            main, ["status", "serving/invoices_api", "--json", "--path", str(repo)]
+        ).output
     )
     assert prod_info_json["capabilities"]["api"] == {
         "provider": "fastapi",

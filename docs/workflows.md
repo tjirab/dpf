@@ -45,9 +45,9 @@ Every file synthesized by `dpf` has a `FileOwnership` (`src/dpf/ir.py`) that def
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`[MANAGED]`** | `# DO NOT EDIT - Managed by dpf (sha256:...)` (`--` for `.sql`, `<!-- ... -->` for `.html`) | Created with SHA-256 header | **Overwritten** if rendered output changed | **Yes** (missing, header removed, checksum mismatch, or out of sync with manifest) | **`dpf` (automated)** |
 | **`[SCAFFOLD]`** | None | Created only if missing | **Skipped** (`UNCHANGED`) once on disk | **No** (free to edit) | **Domain Engineer** |
-| **User-Authored & State** | None | Not synthesized by `dpf sync` | Untouched (`platform.yaml`, `data-product.yaml`, `schemas/raw.yaml`) | Validated as inputs (`platform.yaml`, `data-product.yaml`) | **Platform / Domain Team** (`schemas/raw.yaml` auto-updated by `dpf dev` / `dpf capture-schema`) |
+| **User-Authored & State** | None | Not synthesized by `dpf sync` | Untouched (`platform.yaml`, `data-product.yaml`, `schemas/raw.yaml`) | Validated as inputs (`platform.yaml`, `data-product.yaml`) | **Platform / Domain Team** (`schemas/raw.yaml` auto-updated by `dpf dev`) |
 
-- **Drift protection (`[MANAGED]`)**: If someone manually edits a `[MANAGED]` file, `dpf check` fails with exit code `2` (checksum mismatch). Run `dpf sync` to restore it, or `dpf eject <domain>/<name>` to permanently strip managed headers and opt the product out (`managed: false`).
+- **Drift protection (`[MANAGED]`)**: If someone manually edits a `[MANAGED]` file, `dpf check` fails with exit code `2` (checksum mismatch). Run `dpf sync` to restore it, or `dpf product eject <domain>/<name>` to permanently strip managed headers and opt the product out (`managed: false`).
 - **Orphan cleanup (`[MANAGED]`)**: If you disable a capability or rename a mart, stale `[MANAGED]` files left on disk are flagged as orphans by `dpf sync` / `dpf check` (and fail `dpf check --strict`). Run `dpf sync --prune` to delete them cleanly.
 
 #### Complete Ownership Reference
@@ -62,9 +62,9 @@ Every file synthesized by `dpf` has a `FileOwnership` (`src/dpf/ir.py`) that def
 | `.github/CODEOWNERS` | `[MANAGED]` | `CodeownersWorkspaceProvider` | Maps `/products/<domain>/<name>/` to `metadata.owner` |
 | `orchestration/dagster_definitions.py` | `[MANAGED]` | `DagsterWorkspaceProvider` | Dagster `@asset` graph + schedules (when `generateDagster: true`) |
 | `catalog/catalog.yaml`, `catalog/CATALOG.md`, `catalog/index.html` | `[MANAGED]` | `CatalogWorkspaceProvider` | Machine-readable catalog, Mermaid lineage, and interactive SVG explorer (when `generateCatalog: true`) |
-| `products/<d>/<n>/data-product.yaml` | User (Domain) | `dpf add` / Domain team | Declarative product manifest (`consumes`, `capabilities`) |
+| `products/<d>/<n>/data-product.yaml` | User (Domain) | `dpf product add` / Domain team | Declarative product manifest (`consumes`, `capabilities`) |
 | `products/<d>/<n>/pyproject.toml` | `[MANAGED]` | `CoreWorkspaceProvider` | `uv` workspace member package (`dpf-<domain>-<name>`) |
-| `products/<d>/<n>/schemas/raw.yaml` | State Snapshot | `dpf dev` / `dpf capture-schema` | Captured DuckDB raw table columns & normalized SQL types |
+| `products/<d>/<n>/schemas/raw.yaml` | State Snapshot | `dpf dev` (`--capture-schema-only`) | Captured DuckDB raw table columns & normalized SQL types |
 | `products/<d>/<n>/.dlt/config.toml` | `[MANAGED]` | `DltIngestionProvider` | Non-secret `dlt` configuration |
 | `products/<d>/<n>/.dlt/secrets.toml.example` | `[MANAGED]` | `DltIngestionProvider` | Example credentials template tailored to `prodEngine` |
 | `products/<d>/<n>/ingest/pipeline.py` | `[MANAGED]` | `DltIngestionProvider` | Runs `dlt` pipeline targeting DuckDB (`local`) or `prodEngine` |
@@ -100,7 +100,7 @@ flowchart LR
     Manifest["data-product.yaml"] -->|"Pass 1: ingestion"| DltIng["DltIngestionProvider"]
     DltIng -->|"[MANAGED] ingest/pipeline.py + [SCAFFOLD] ingest/source.py"| RawDB["DuckDB / prodEngine: raw_&lt;domain&gt;_&lt;name&gt;.&lt;resource&gt;"]
     DltIng -->|"ExposedDataset"| TransProv["Sqlmesh / Dbt Provider"]
-    RawDB -->|"dpf dev / capture-schema"| RawYAML["schemas/raw.yaml"]
+    RawDB -->|"dpf dev (--capture-schema-only)"| RawYAML["schemas/raw.yaml"]
     RawYAML -->|"dpf sync"| TransProv
     TransProv -->|"[MANAGED] external_models.yaml or sources.yml"| MartDB["DuckDB / prodEngine: &lt;domain&gt;_&lt;name&gt;.&lt;mart&gt;"]
     TransProv -->|"ExposedMart"| ExpProv["DltExportProvider"]
@@ -119,7 +119,7 @@ flowchart LR
 
 2. **Ingestion → Transformation (The Schema Capture Loop)**:
    - On the first `dpf sync`, `schemas/raw.yaml` does not exist yet, so `SqlmeshTransformationProvider` emits placeholder columns (`id: TEXT`, `sample_value: BIGINT`) in `transform/external_models.yaml` (and `DbtTransformationProvider` emits tables without columns in `transform/models/sources.yml`).
-   - When you run `dpf dev <domain>/<name>` (or `dpf capture-schema <domain>/<name>`), `dpf` executes `ingest/pipeline.py`, queries DuckDB's `information_schema.columns` for schema `raw_<domain>_<name>` (ignoring internal `_dlt%` tables), normalizes DuckDB types (e.g., `VARCHAR` → `TEXT`, `INTEGER` → `INT`, `TIMESTAMP WITH TIME ZONE` → `TIMESTAMPTZ`), writes `schemas/raw.yaml`, and **immediately re-runs `dpf sync`**.
+   - When you run `dpf dev <domain>/<name>` (or `dpf dev <domain>/<name> --capture-schema-only`), `dpf` executes `ingest/pipeline.py`, queries DuckDB's `information_schema.columns` for schema `raw_<domain>_<name>` (ignoring internal `_dlt%` tables), normalizes DuckDB types (e.g., `VARCHAR` → `TEXT`, `INTEGER` → `INT`, `TIMESTAMP WITH TIME ZONE` → `TIMESTAMPTZ`), writes `schemas/raw.yaml`, and **immediately re-runs `dpf sync`**.
    - Re-syncing feeds `schemas/raw.yaml` into `ProductIR.raw_schemas` → `ExposedDataset.table_columns`, updating `[MANAGED]` `transform/external_models.yaml` or `transform/models/sources.yml` with real column names and types.
 
 3. **Transformation (`sqlmesh` / `dbt`) → Export (`dlt`)**:
@@ -185,8 +185,7 @@ When you update `platform.yaml` (for example, changing `prodEngine`, enabling `g
 4. Troubleshoot environment or workspace issues across products:
    ```bash
    dpf doctor
-   dpf debug
-   dpf debug <domain>/<name> --json
+   dpf doctor <domain>/<name> --full --json
    ```
 
 ### Workflow P3: Incremental PR CI & Affected-Product Testing
@@ -214,12 +213,12 @@ Domain engineers own `products/<domain>/<name>/data-product.yaml`, extraction lo
 
 1. Scaffold the product (interactive prompts or flags):
    ```bash
-   dpf add billing/invoices --owner team-billing@acme.com --tag finance
+   dpf product add billing/invoices --owner team-billing@acme.com --tag finance
    ```
    Pass `--transform-engine dbt` if allowed by `platform.yaml`, or `--no-ingest` / `--no-export` to tailor capabilities.
 2. Inspect the synthesized product contract and IR wiring:
    ```bash
-   dpf info billing/invoices
+   dpf status billing/invoices
    ```
 3. Edit `products/billing/invoices/data-product.yaml` to declare:
    - `capabilities.ingestion.source`: `type: custom` or `type: verified` (e.g., a `dlt` verified source module), `name`, `resources` (table list), `writeDisposition` (`merge` | `append` | `replace`), and `primaryKey`.
@@ -247,9 +246,9 @@ This runs five steps in order:
 5. `export/pipeline.py` → exports contracted marts to `local_data/exports/` (or `local_data/published_<target>.duckdb`).
 
 Useful iteration flags:
-- `dpf dev billing/invoices --skip-ingest`: iterate on SQL models without re-running ingestion.
+- `dpf dev billing/invoices --no-ingest`: iterate on SQL models without re-running ingestion.
 - `dpf dev billing/invoices --test-only`: run transformation tests only.
-- `dpf capture-schema billing/invoices`: refresh `schemas/raw.yaml` and re-sync `external_models.yaml` / `sources.yml` without running transform/export.
+- `dpf dev billing/invoices --capture-schema-only`: refresh `schemas/raw.yaml` and re-sync `external_models.yaml` / `sources.yml` without running transform/export.
 - If `capabilities.bi` is enabled, launch the local dashboard:
   ```bash
   uv run streamlit run products/billing/invoices/bi/app.py
@@ -261,9 +260,9 @@ Suppose `billing/invoices` already ingests `invoices` and you want to add `credi
 
 1. **Declare the resource** via CLI (which preserves comments in `data-product.yaml` and runs `dpf sync` automatically):
    ```bash
-   dpf source add-resource billing/invoices credit_notes
+   dpf product source add-resource billing/invoices credit_notes
    ```
-   *(Or edit `products/billing/invoices/data-product.yaml` directly and run `dpf sync`; you can also manage capabilities, marts, `consumes`, and export targets via `dpf update`, `dpf capability`, `dpf mart`, `dpf consume`, `dpf export-target`, and `dpf remove`.)*
+   *(Or edit `products/billing/invoices/data-product.yaml` directly and run `dpf sync`; you can also manage capabilities, marts, `consumes`, and export targets via `dpf product update`, `dpf product capability`, `dpf product mart`, `dpf product consume`, `dpf product export-target`, and `dpf product remove`.)*
 2. **Update extraction** (if `source.type == "custom"`):
    - Because custom resources live in per-resource `[SCAFFOLD]` files (`ingest/resources/credit_notes.py`) and `[MANAGED]` `ingest/registry.py` auto-wires all declared resources, existing `ingest/resources/invoices.py` edits are preserved untouched.
    - *(If `source.type == "verified"`, `[MANAGED]` `ingest/pipeline.py` updates automatically via `dpf sync` to include `.with_resources("invoices", "credit_notes")`.)*
@@ -306,6 +305,6 @@ Before opening a pull request:
 2. Run `dpf check` (confirm 0 policy violations and 0 managed-file drift).
 3. If a product ever outgrows `dpf`'s templates and needs full manual control over `.dlt/*`, `transform/config.yaml`, `pyproject.toml`, or CI workflows, eject permanently:
    ```bash
-   dpf eject <domain>/<name>
+   dpf product eject <domain>/<name>
    ```
    This strips all `# DO NOT EDIT - Managed by dpf ...` headers in the product and its per-product workflow, sets `managed: false` in `data-product.yaml`, and re-syncs the root workspace.

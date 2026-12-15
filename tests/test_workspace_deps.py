@@ -26,7 +26,10 @@ def test_root_pyproject_deduplicates_duckdb_dependency(tmp_path: Path) -> None:
     runner = CliRunner()
     repo = tmp_path / "monorepo"
     assert runner.invoke(main, ["init", "acme", "--path", str(repo)]).exit_code == 0
-    assert runner.invoke(main, ["add", "billing/invoices", "--path", str(repo)]).exit_code == 0
+    assert (
+        runner.invoke(main, ["product", "add", "billing/invoices", "--path", str(repo)]).exit_code
+        == 0
+    )
 
     root_toml = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
     deps = root_toml["project"]["dependencies"]
@@ -45,11 +48,14 @@ def test_required_packages_and_find_missing_packages(
         ).exit_code
         == 0
     )
-    assert runner.invoke(main, ["add", "billing/invoices", "--path", str(repo)]).exit_code == 0
+    assert (
+        runner.invoke(main, ["product", "add", "billing/invoices", "--path", str(repo)]).exit_code
+        == 0
+    )
     assert (
         runner.invoke(
             main,
-            ["add", "sales/orders", "--transform-engine", "dbt", "--path", str(repo)],
+            ["product", "add", "sales/orders", "--transform-engine", "dbt", "--path", str(repo)],
         ).exit_code
         == 0
     )
@@ -144,21 +150,24 @@ def test_resolve_python_and_sync_workspace_dependencies(
         sync_workspace_dependencies(repo)
 
 
-def test_dev_auto_syncs_missing_deps_and_respects_no_sync_deps(
+def test_dev_auto_syncs_missing_deps_and_respects_no_install(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runner = CliRunner()
     repo = tmp_path / "monorepo"
     assert runner.invoke(main, ["init", "acme", "--path", str(repo)]).exit_code == 0
-    assert runner.invoke(main, ["add", "billing/invoices", "--path", str(repo)]).exit_code == 0
+    assert (
+        runner.invoke(main, ["product", "add", "billing/invoices", "--path", str(repo)]).exit_code
+        == 0
+    )
 
     product = find_product(repo, "billing/invoices")
     venv_py = repo / ".venv" / "bin" / "python"
     db_path = repo / "products" / "billing" / "invoices" / "local_data" / "warehouse.duckdb"
 
-    # --no-sync-deps fails fast when .venv is missing
+    # --no-install fails fast when .venv is missing
     res_no_sync = runner.invoke(
-        main, ["dev", "billing/invoices", "--no-sync-deps", "--path", str(repo)]
+        main, ["dev", "billing/invoices", "--no-install", "--path", str(repo)]
     )
     assert res_no_sync.exit_code != 0
     assert "Workspace .venv not found" in res_no_sync.output
@@ -194,7 +203,7 @@ def test_dev_auto_syncs_missing_deps_and_respects_no_sync_deps(
     assert "Syncing workspace dependencies (dlt, sqlmesh, duckdb)" in res_auto.output
     assert "Dev run complete: billing/invoices" in res_auto.output
 
-    # Existing .venv missing `dlt`: --no-sync-deps raises RuntimeError, sync_deps=True syncs it
+    # Existing .venv missing `dlt`: --no-install raises RuntimeError, sync_deps=True syncs it
     monkeypatch.setattr("dpf.runner.find_missing_packages", lambda py, pkgs: ["dlt"])
     with pytest.raises(RuntimeError, match="Missing workspace dependencies \\(dlt\\)"):
         ensure_product_environment(repo, product, sync_deps=False)
@@ -219,14 +228,14 @@ def test_add_and_sync_install_flags(
     repo = tmp_path / "monorepo"
     assert runner.invoke(main, ["init", "acme", "--path", str(repo)]).exit_code == 0
 
-    # `dpf add --no-install` prints next-step hint when .venv is missing
+    # `dpf product add --no-install` prints next-step hint when .venv is missing
     res_no_inst = runner.invoke(
-        main, ["add", "billing/invoices", "--no-install", "--path", str(repo)]
+        main, ["product", "add", "billing/invoices", "--no-install", "--path", str(repo)]
     )
     assert res_no_inst.exit_code == 0, res_no_inst.output
     assert "Next: run uv sync" in res_no_inst.output
 
-    # `dpf add --install` runs uv sync
+    # `dpf product add --install` runs uv sync
     monkeypatch.setattr("dpf.runner.shutil.which", lambda name: "/usr/local/bin/uv")
     uv_calls: list[list[str]] = []
 
@@ -236,11 +245,17 @@ def test_add_and_sync_install_flags(
 
     monkeypatch.setattr("dpf.runner.subprocess.run", fake_uv_ok)
     res_add_inst = runner.invoke(
-        main, ["add", "sales/orders", "--install", "--path", str(repo)]
+        main, ["product", "add", "sales/orders", "--install", "--path", str(repo)]
     )
     assert res_add_inst.exit_code == 0, res_add_inst.output
     assert "Workspace dependencies synced." in res_add_inst.output
     assert uv_calls == [["/usr/local/bin/uv", "sync"]]
+
+    res_add_inst_json = runner.invoke(
+        main, ["product", "add", "core/events", "--install", "--json", "--path", str(repo)]
+    )
+    assert res_add_inst_json.exit_code == 0, res_add_inst_json.output
+    assert json.loads(res_add_inst_json.output)["deps_synced"] is True
 
     # `dpf sync --dry-run --install --json` skips uv sync and reports deps_synced=False
     res_dry_json = runner.invoke(
@@ -269,6 +284,10 @@ def test_add_and_sync_install_flags(
     res_sync_fail = runner.invoke(main, ["sync", "--install", "--path", str(repo)])
     assert res_sync_fail.exit_code == EXIT_RUNTIME_ERROR
     assert "Dependency sync failed" in res_sync_fail.output
+
+    res_sync_fail_json = runner.invoke(main, ["sync", "--install", "--json", "--path", str(repo)])
+    assert res_sync_fail_json.exit_code == EXIT_RUNTIME_ERROR
+    assert json.loads(res_sync_fail_json.output)["ok"] is False
 
     monkeypatch.setattr("dpf.runner.shutil.which", lambda name: None)
     res_no_uv = runner.invoke(main, ["sync", "--install", "--path", str(repo)])

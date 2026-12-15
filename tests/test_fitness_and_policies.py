@@ -155,12 +155,13 @@ def test_tff_workspace_provider_and_ci_wiring_end_to_end(tmp_path: Path) -> None
         == 0
     )
     assert (
-        runner.invoke(main, ["add", "billing/invoices", "--path", str(repo)]).exit_code == 0
+        runner.invoke(main, ["product", "add", "billing/invoices", "--path", str(repo)]).exit_code
+        == 0
     )
     assert (
         runner.invoke(
             main,
-            ["add", "sales/orders", "--transform-engine", "dbt", "--path", str(repo)],
+            ["product", "add", "sales/orders", "--transform-engine", "dbt", "--path", str(repo)],
         ).exit_code
         == 0
     )
@@ -168,6 +169,7 @@ def test_tff_workspace_provider_and_ci_wiring_end_to_end(tmp_path: Path) -> None
         runner.invoke(
             main,
             [
+                "product",
                 "add",
                 "raw/events",
                 "--no-transform",
@@ -180,9 +182,12 @@ def test_tff_workspace_provider_and_ci_wiring_end_to_end(tmp_path: Path) -> None
     )
     # Ejected product with transform should be skipped
     assert (
-        runner.invoke(main, ["add", "legacy/model", "--path", str(repo)]).exit_code == 0
+        runner.invoke(main, ["product", "add", "legacy/model", "--path", str(repo)]).exit_code == 0
     )
-    assert runner.invoke(main, ["eject", "legacy/model", "--path", str(repo)]).exit_code == 0
+    assert (
+        runner.invoke(main, ["product", "eject", "legacy/model", "--path", str(repo)]).exit_code
+        == 0
+    )
 
     # Custom/unsupported transformation provider should be skipped
     _write_manifest(
@@ -557,7 +562,7 @@ def test_policy_entry_points_and_plugins_cli(
 
     res_json = runner.invoke(main, ["plugins", "--json"])
     assert res_json.exit_code == 0, res_json.output
-    items = json.loads(res_json.output)
+    items = json.loads(res_json.output)["plugins"]
     assert any(i["group"] == WORKSPACE_GROUP and i["name"] == "tff" for i in items)
     assert any(i["group"] == POLICY_GROUP and i["name"] == "capability_fitness" for i in items)
     assert any(i["group"] == POLICY_GROUP and i["name"] == "mesh_fitness" for i in items)
