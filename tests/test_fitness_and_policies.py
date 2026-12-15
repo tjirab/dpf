@@ -544,6 +544,75 @@ def test_mesh_fitness_max_consumes_depth_and_cycles() -> None:
     assert any("does not exist" in v.message for v in cyc_violations)
 
 
+@pytest.mark.parametrize("order", ["abc", "bca", "cab"])
+def test_mesh_fitness_ignores_cyclic_paths_when_measuring_depth(order: str) -> None:
+    platform = PlatformConfig.model_validate(
+        {"metadata": {"name": "acme"}, "policies": {"maxConsumesDepth": 1}}
+    )
+    upstreams = {
+        "a": ["b"],
+        "b": ["c"],
+        "c": ["a"],
+        "base": [],
+        "stage": ["base"],
+        "app": ["a", "stage"],
+    }
+    products = [
+        _product(
+            "core",
+            name,
+            consumes=[f"core/{upstream}.mart" for upstream in upstreams[name]],
+            capabilities={
+                "transformation": {"marts": [{"name": "mart", "contract": {"uniqueKey": ["id"]}}]}
+            },
+        )
+        for name in [*order, "base", "stage", "app"]
+    ]
+
+    violations = validate_workspace(platform, products)
+
+    assert any("Circular consumes dependency" in v.message for v in violations)
+    # The app still has a valid two-hop path through stage, regardless of the cycle.
+    assert [v for v in violations if "maxConsumesDepth" in v.message] == [
+        PolicyViolation(
+            "core/app", "Consumes chain depth 2 exceeds platform limit maxConsumesDepth=1"
+        )
+    ]
+
+
+@pytest.mark.parametrize("order", ["abcd", "badc", "dcba"])
+def test_mesh_fitness_counts_downstream_hops_into_cycle(order: str) -> None:
+    platform = PlatformConfig.model_validate(
+        {"metadata": {"name": "acme"}, "policies": {"maxConsumesDepth": 1}}
+    )
+    upstreams = {
+        "a": ["b"],
+        "b": ["a"],
+        "c": ["a"],
+        "d": ["c"],
+    }
+    products = [
+        _product(
+            "core",
+            name,
+            consumes=[f"core/{upstream}.mart" for upstream in upstreams[name]],
+            capabilities={
+                "transformation": {"marts": [{"name": "mart", "contract": {"uniqueKey": ["id"]}}]}
+            },
+        )
+        for name in order
+    ]
+
+    violations = validate_workspace(platform, products)
+
+    assert any("Circular consumes dependency" in v.message for v in violations)
+    assert [v for v in violations if "maxConsumesDepth" in v.message] == [
+        PolicyViolation(
+            "core/d", "Consumes chain depth 2 exceeds platform limit maxConsumesDepth=1"
+        )
+    ]
+
+
 def test_policy_entry_points_and_plugins_cli(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -32,6 +32,7 @@ capabilities:
 During `dpf check` and `dpf sync`:
 
 - `validate_workspace()` verifies the upstream product and mart exist and checks for self-references or cycles.
+- When `policies.maxConsumesDepth` is set, products in cycles are skipped for depth violations, and downstream products are measured along edges outside multi-node cycles.
 - `resolve_workspace()` topologically sorts products (`_order_products_by_consumes`) so upstream `ProductIR.exposed_marts` populate before downstream `ProductIR.consumed_marts`.
 - Both `SqlmeshTransformationProvider` and `DbtTransformationProvider` wire read-only local DuckDB `ATTACH` configs pointing to upstream `local_data/warehouse.duckdb` databases.
 - `dpf dev growth/retention_metrics --with-upstream` builds upstream products first in topological order.

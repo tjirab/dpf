@@ -113,6 +113,51 @@ def _build_consume_edges(products_by_id: dict[str, DataProduct]) -> dict[str, li
     return edges
 
 
+def _consume_depths(edges: dict[str, list[str]]) -> dict[str, int]:
+    """Measure consumes chains over edges outside multi-node cycles."""
+    # Tarjan's algorithm finishes strongly connected components upstream first.
+    # Intra-component edges are ignored so depths are order-independent, and
+    # multi-product cycle members are omitted from the returned map.
+    indices: dict[str, int] = {}
+    stack: list[str] = []
+    on_stack: set[str] = set()
+    depths: dict[str, int] = {}
+    cyclic_nodes: set[str] = set()
+
+    def _visit(node: str) -> int:
+        indices[node] = low = len(indices)
+        stack.append(node)
+        on_stack.add(node)
+        for upstream in edges[node]:
+            if upstream not in indices:
+                low = min(low, _visit(upstream))
+            elif upstream in on_stack:
+                low = min(low, indices[upstream])
+
+        if low == indices[node]:
+            component: list[str] = []
+            while True:
+                member = stack.pop()
+                on_stack.remove(member)
+                component.append(member)
+                if member == node:
+                    break
+            component_set = set(component)
+            for member in component:
+                depths[member] = max(
+                    (depths[u] + 1 for u in edges[member] if u not in component_set),
+                    default=0,
+                )
+            if len(component) > 1:
+                cyclic_nodes.update(component)
+        return low
+
+    for scope in edges:
+        if scope not in indices:
+            _visit(scope)
+    return {scope: depth for scope, depth in depths.items() if scope not in cyclic_nodes}
+
+
 class MeshFitnessPolicyRule:
     """Workspace-level mesh topology fitness checks (e.g., max consumes chain depth)."""
 
@@ -128,26 +173,13 @@ class MeshFitnessPolicyRule:
             return []
 
         products_by_id = {item.manifest.qualified_id: item.manifest for item in products}
-        edges = _build_consume_edges(products_by_id)
-
-        depths: dict[str, int] = {}
-        visiting: set[str] = set()
-
-        def _depth(node: str) -> int:
-            if node in depths:
-                return depths[node]
-            visiting.add(node)
-            upstream_depths = [_depth(u) for u in edges.get(node, []) if u not in visiting]
-            visiting.remove(node)
-            result = (1 + max(upstream_depths)) if upstream_depths else 0
-            depths[node] = result
-            return result
+        depths = _consume_depths(_build_consume_edges(products_by_id))
 
         violations: list[PolicyViolation] = []
         for item in products:
             scope = item.manifest.qualified_id
-            depth = _depth(scope)
-            if depth > max_depth:
+            depth = depths.get(scope)
+            if depth is not None and depth > max_depth:
                 violations.append(
                     PolicyViolation(
                         scope,
