@@ -259,10 +259,22 @@ def test_doctor_command_and_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert res_fail_txt.exit_code == EXIT_RUNTIME_ERROR
     assert "FAIL\ttoolchain\tworkspace .venv" in res_fail_txt.output
 
-    # Simulate valid .venv and installed packages + missing binary branch
+    # Simulate valid root + product .venv and installed packages + missing binary branch
+    assert (
+        runner.invoke(main, ["product", "add", "billing/invoices", "--path", str(repo)]).exit_code
+        == 0
+    )
     venv_py = repo / ".venv" / "bin" / "python"
     venv_py.parent.mkdir(parents=True)
     venv_py.write_text("#!/bin/sh\n", encoding="utf-8")
+
+    # Missing product .venv fails doctor check
+    checks_no_prod_venv = collect_doctor_checks(repo)
+    assert any(c.name == "billing/invoices .venv" and not c.ok for c in checks_no_prod_venv)
+
+    prod_venv_py = repo / "products" / "billing" / "invoices" / ".venv" / "bin" / "python"
+    prod_venv_py.parent.mkdir(parents=True)
+    prod_venv_py.write_text("#!/bin/sh\n", encoding="utf-8")
 
     class _Proc:
         def __init__(self, rc: int, stdout: str = "") -> None:
@@ -277,8 +289,8 @@ def test_doctor_command_and_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr("dpf.runner.subprocess.run", fake_run)
     checks = collect_doctor_checks(repo)
-    assert any(c.name == "dlt" and c.ok for c in checks)
-    assert any(c.name == "sqlmesh" and not c.ok for c in checks)
+    assert any(c.name == "billing/invoices:dlt" and c.ok for c in checks)
+    assert any(c.name == "billing/invoices:sqlmesh" and not c.ok for c in checks)
 
     # All OK case + old python / missing binary branch
     monkeypatch.setattr("dpf.runner.subprocess.run", lambda *a, **kw: _Proc(0, "1.0.0"))
@@ -301,7 +313,7 @@ def test_dev_step_progress_verbose_and_failure_panel(
         == 0
     )
 
-    venv_py = repo / ".venv" / "bin" / "python"
+    venv_py = repo / "products" / "billing" / "invoices" / ".venv" / "bin" / "python"
     venv_py.parent.mkdir(parents=True, exist_ok=True)
     venv_py.write_text("#!/bin/sh\n", encoding="utf-8")
 

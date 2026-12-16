@@ -231,9 +231,10 @@ def test_dev_with_upstream_runs_topological_order_and_cli(
     )
     assert runner.invoke(main, ["sync", "--path", str(repo)]).exit_code == 0
 
-    venv_py = repo / ".venv" / "bin" / "python"
-    venv_py.parent.mkdir(parents=True, exist_ok=True)
-    venv_py.write_text("#!/bin/sh\n", encoding="utf-8")
+    for rel_prod in ("billing/invoices", "analytics/revenue", "exec/kpis"):
+        venv_py = repo / "products" / rel_prod / ".venv" / "bin" / "python"
+        venv_py.parent.mkdir(parents=True, exist_ok=True)
+        venv_py.write_text("#!/bin/sh\n", encoding="utf-8")
 
     commands: list[list[str]] = []
 

@@ -177,13 +177,22 @@ def _install_workspace_deps(
     *,
     verbose: bool = False,
     output_format: OutputFormat = "table",
+    product_id: str | None = None,
 ) -> None:
-    from dpf.runner import DevStepError, sync_workspace_dependencies
+    from dpf.runner import DevStepError, find_product, sync_workspace_dependencies
 
+    sync_cmd = "uv sync"
     try:
-        sync_workspace_dependencies(root, verbose=verbose)
+        product = find_product(root, product_id) if product_id is not None else None
+        if (
+            product is not None
+            and product.path != Path(".")
+            and (root / product.path / "pyproject.toml").is_file()
+        ):
+            sync_cmd = f"uv sync --project {product.path.as_posix()}"
+        sync_workspace_dependencies(root, verbose=verbose, product=product)
     except DevStepError as exc:
-        hint = f"Run `uv sync` directly in {root} to inspect the full error."
+        hint = f"Run `{sync_cmd}` directly in {root} to inspect the full error."
         if output_format != "table":
             emit_cli_error(
                 f"Dependency sync failed: {exc.step_name}",
@@ -210,11 +219,17 @@ def _call_install_workspace_deps(
     *,
     verbose: bool = False,
     output_format: OutputFormat = "table",
+    product_id: str | None = None,
 ) -> None:
     cli_pkg = sys.modules.get("dpf.cli")
     hook = getattr(cli_pkg, "_install_workspace_deps", _install_workspace_deps)
     if hook is _install_workspace_deps:
-        _install_workspace_deps(root, verbose=verbose, output_format=output_format)
+        _install_workspace_deps(
+            root,
+            verbose=verbose,
+            output_format=output_format,
+            product_id=product_id,
+        )
     else:
         hook(root)
 
@@ -532,7 +547,11 @@ def _finish_lifecycle_mutation(
                     _get_console().print(
                         "[cyan]Installing workspace dependencies[/cyan] via `uv sync`..."
                     )
-                _call_install_workspace_deps(root, output_format=output_format)
+                _call_install_workspace_deps(
+                    root,
+                    output_format=output_format,
+                    product_id=result.product_id if result.action != "remove" else None,
+                )
                 deps_synced = True
 
     if output_format == "json":

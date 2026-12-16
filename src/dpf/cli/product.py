@@ -353,13 +353,18 @@ def product_add(
                 )
             if install_deps:
                 out.print("[cyan]Installing workspace dependencies[/cyan] via `uv sync`...")
-                _call_install_workspace_deps(root, output_format=output_format)
+                _call_install_workspace_deps(
+                    root,
+                    output_format=output_format,
+                    product_id=f"{domain}/{name}",
+                )
                 out.print("  [green]✓[/green] Workspace dependencies synced.")
-            elif not (root / ".venv" / "bin" / "python").is_file():
+            elif not (manifest_path.parent / ".venv" / "bin" / "python").is_file():
+                product_rel = manifest_path.parent.relative_to(root).as_posix()
                 out.print(
-                    f"[dim]Next: run[/dim] [cyan]uv sync[/cyan] [dim](or[/dim] "
-                    f"[cyan]dpf sync --install[/cyan][dim]) to install dependencies, then[/dim] "
-                    f"[cyan]dpf dev {domain}/{name}[/cyan][dim].[/dim]"
+                    f"[dim]Next: run[/dim] [cyan]uv sync --project {product_rel}[/cyan] "
+                    f"[dim](or[/dim] [cyan]dpf sync --install[/cyan][dim]) to install "
+                    f"dependencies, then[/dim] [cyan]dpf dev {domain}/{name}[/cyan][dim].[/dim]"
                 )
         return
 
@@ -368,7 +373,11 @@ def product_add(
     if do_sync:
         sync_payload = _run_sync(root, output_format=output_format, emit=False)
         if install_deps:
-            _call_install_workspace_deps(root, output_format=output_format)
+            _call_install_workspace_deps(
+                root,
+                output_format=output_format,
+                product_id=f"{domain}/{name}",
+            )
             deps_synced = True
 
     if output_format == "json":

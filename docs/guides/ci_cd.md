@@ -15,7 +15,7 @@ Triggered on pull requests and pushes to `main`:
 
 ### `.github/workflows/product-<domain>-<name>.yml`
 
-One workflow per managed product, scheduled with `capabilities.ingestion.schedule` (if configured) and running the product's `ingest`, `transform`, and `export` steps.
+One workflow per managed product, scheduled with `capabilities.ingestion.schedule` (if configured), syncing that product's isolated environment via `uv sync --project <product_path>` and running its `ingest`, `transform`, and `export` steps via `uv run --project <product_path>`.
 
 ---
 

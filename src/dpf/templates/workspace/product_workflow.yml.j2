@@ -19,22 +19,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv sync --frozen
+      - run: uv sync --project {{ product_path }}
       - name: Run {{ qualified_id }} pipeline
         env:
           DPF_LOCAL_DUCKDB_PATH: ${{ "{{" }} github.workspace {{ "}}" }}/{{ product_path }}/local_data/warehouse.duckdb
         run: |
 {% if has_ingestion %}
-          uv run python {{ product_path }}/ingest/pipeline.py
+          uv run --project {{ product_path }} python {{ product_path }}/ingest/pipeline.py
 {% endif %}
 {% if has_transformation %}
 {% if transformation_provider == "dbt" %}
-          uv run dbt build --project-dir {{ product_path }}/transform --profiles-dir {{ product_path }}/transform
+          uv run --project {{ product_path }} dbt build --project-dir {{ product_path }}/transform --profiles-dir {{ product_path }}/transform
 {% else %}
-          uv run sqlmesh -p {{ product_path }}/transform test
-          uv run sqlmesh -p {{ product_path }}/transform plan --no-prompts --auto-apply
+          uv run --project {{ product_path }} sqlmesh -p {{ product_path }}/transform test
+          uv run --project {{ product_path }} sqlmesh -p {{ product_path }}/transform plan --no-prompts --auto-apply
 {% endif %}
 {% endif %}
 {% if has_export %}
-          uv run python {{ product_path }}/export/pipeline.py
+          uv run --project {{ product_path }} python {{ product_path }}/export/pipeline.py
 {% endif %}

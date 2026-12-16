@@ -85,7 +85,7 @@ def dev(
 
     def _on_deps_sync(missing: list[str]) -> None:
         out.print(
-            f"[cyan]Syncing workspace dependencies[/cyan] ({', '.join(missing)}) via `uv sync`..."
+            f"[cyan]Syncing product dependencies[/cyan] ({', '.join(missing)}) via `uv sync`..."
         )
 
     def _on_start(idx: int, total: int, name: str) -> None:

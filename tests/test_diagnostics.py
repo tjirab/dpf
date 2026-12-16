@@ -394,7 +394,10 @@ def test_doctor_healthy_failing_and_product_diagnostics(
     venv_bin.mkdir(parents=True)
     venv_py = venv_bin / "python"
     venv_py.write_text("#!/bin/sh\n", encoding="utf-8")
-    sqlmesh_bin = venv_bin / "sqlmesh"
+    prod_venv_bin = repo / "products" / "billing" / "invoices" / ".venv" / "bin"
+    prod_venv_bin.mkdir(parents=True)
+    (prod_venv_bin / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    sqlmesh_bin = prod_venv_bin / "sqlmesh"
     sqlmesh_bin.write_text("#!/bin/sh\n", encoding="utf-8")
 
     _mock_passing_doctor(monkeypatch, venv_py=venv_py)

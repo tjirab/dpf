@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import json
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -123,10 +124,13 @@ def test_eject_strips_headers_and_allows_custom_edits(tmp_path: Path) -> None:
     check_res = runner.invoke(main, ["check", "--path", str(repo)])
     assert check_res.exit_code == 0, check_res.output
 
-    # Remaining managed product is still checked and workspace membership is preserved
-    root_toml = (repo / "pyproject.toml").read_text(encoding="utf-8")
-    assert "dpf-billing-invoices" in root_toml
-    assert "dpf-sales-orders" in root_toml
+    # Remaining managed product is still checked and its isolated pyproject.toml is preserved
+    sales_toml = (repo / "products" / "sales" / "orders" / "pyproject.toml").read_text(
+        encoding="utf-8"
+    )
+    assert "dpf-sales-orders" in sales_toml
+    root_toml = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
+    assert root_toml["project"]["dependencies"] == []
 
 
 def test_run_product_dev_and_capture_schema_orchestration(

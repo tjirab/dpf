@@ -8,8 +8,8 @@ Pass 2 providers implement `WorkspaceCapabilityProvider` (`dpf.ir`) and receive 
 
 ### `CoreWorkspaceProvider` (`core_workspace`)
 
-- When `platform.policies.manageRootPyproject` is `true`, synthesizes the root `pyproject.toml` with `[tool.uv.workspace] members` derived from `defaults.productsDir`, `[tool.uv.sources]`, aggregated product `dependencies`, and optional `dpfVersion` in `[dependency-groups].dev`.
-- Synthesizes each managed product's `pyproject.toml` (`dpf-<domain>-<name>`) and `[project.optional-dependencies] prod` extras tailored to `platform.defaults.prodEngine` (e.g. `dlt[snowflake]`, `sqlmesh[snowflake]`, `dbt-snowflake` when `prodEngine != "motherduck"`).
+- When `platform.policies.manageRootPyproject` is `true`, synthesizes the root `pyproject.toml` with dev/tooling dependencies (`pytest`, `ruff`, and optional `dpfVersion` in `[dependency-groups].dev`) without hoisting product dependencies.
+- Synthesizes an isolated `pyproject.toml` (`dpf-<domain>-<name>`) for each managed product with its provider + custom dependencies and `[project.optional-dependencies] prod` extras tailored to `platform.defaults.prodEngine` (e.g. `dlt[snowflake]`, `sqlmesh[snowflake]`, `dbt-snowflake` when `prodEngine != "motherduck"`).
 - When `platform.policies.manageGitignore` is `true`, synthesizes `.gitignore` covering `.venv`, `local_data`, `.sqlmesh`, `.dlt` secrets/state, and build caches.
 
 ### `GitHubActionsWorkspaceProvider` (`github_actions`)

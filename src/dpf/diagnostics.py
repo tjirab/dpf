@@ -32,7 +32,11 @@ from dpf.policy import (
     validate_workspace,
     warning_violations,
 )
-from dpf.runner import collect_doctor_checks, required_packages_for_product
+from dpf.runner import (
+    collect_doctor_checks,
+    product_project_dir,
+    required_packages_for_product,
+)
 from dpf.synthesizer import DriftIssue, check_managed_drift, find_orphaned_managed_files
 from dpf.upgrade import detect_editable_install
 from dpf.ux import EXIT_RUNTIME_ERROR, EXIT_VALIDATION_ERROR, build_status_rows
@@ -777,8 +781,12 @@ def collect_doctor_report(
                 )
             )
 
-        venv_py = root / ".venv" / "bin" / "python"
+        project_dir = product_project_dir(root, target)
+        venv_py = project_dir / ".venv" / "bin" / "python"
         target_py = python_bin or (str(venv_py) if venv_py.is_file() else "")
+        sync_cmd = (
+            f"uv sync --project {target.path.as_posix()}" if project_dir != root else "uv sync"
+        )
         if dp.capabilities.transformation is not None and target_py:
             provider = dp.capabilities.transformation.provider
             bin_name = _TRANSFORM_BINARIES.get(provider)
@@ -794,7 +802,11 @@ def collect_doctor_report(
                             if bin_path.is_file()
                             else f"{bin_name} missing in .venv"
                         ),
-                        hint="" if bin_path.is_file() else "Run `uv sync` in the monorepo root.",
+                        hint=(
+                            ""
+                            if bin_path.is_file()
+                            else f"Run `{sync_cmd}` in the monorepo root."
+                        ),
                     )
                 )
 

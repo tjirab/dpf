@@ -370,7 +370,10 @@ def test_dbt_end_to_end_synthesis_ci_dagster_doctor_and_runner(
     wf = (repo / ".github" / "workflows" / "product-billing-invoices.yml").read_text(
         encoding="utf-8"
     )
-    assert "uv run dbt build --project-dir products/billing/invoices/transform" in wf
+    assert (
+        "uv run --project products/billing/invoices dbt build "
+        "--project-dir products/billing/invoices/transform" in wf
+    )
 
     dagster_py = (repo / "orchestration" / "dagster_definitions.py").read_text(encoding="utf-8")
     assert '"dbt"' in dagster_py
@@ -384,8 +387,8 @@ def test_dbt_end_to_end_synthesis_ci_dagster_doctor_and_runner(
     strict_check = runner.invoke(main, ["check", "--strict", "--path", str(repo)])
     assert strict_check.exit_code == 0, strict_check.output
 
-    # Verify runner invokes dbt build and dbt test (--test-only)
-    venv_py = repo / ".venv" / "bin" / "python"
+    # Verify runner invokes dbt build and dbt test (--test-only) from product .venv
+    venv_py = prod_dir / ".venv" / "bin" / "python"
     venv_py.parent.mkdir(parents=True, exist_ok=True)
     venv_py.write_text("#!/bin/sh\n", encoding="utf-8")
 
@@ -418,8 +421,14 @@ def test_dbt_end_to_end_synthesis_ci_dagster_doctor_and_runner(
     monkeypatch.setattr("dpf.runner.subprocess.run", fake_doc_run)
     checks = collect_doctor_checks(repo)
     check_names = {c.name for c in checks}
-    assert {"dlt", "dbt-core", "dbt-duckdb", "duckdb"} <= check_names
-    assert "sqlmesh" not in check_names
+    assert {
+        "billing/invoices .venv",
+        "billing/invoices:dlt",
+        "billing/invoices:dbt-core",
+        "billing/invoices:dbt-duckdb",
+        "billing/invoices:duckdb",
+    } <= check_names
+    assert "billing/invoices:sqlmesh" not in check_names
 
     # Eject strips managed headers cleanly from dbt files
     assert (
@@ -451,6 +460,23 @@ def test_doctor_fallback_when_allowed_engines_custom(
         ),
         encoding="utf-8",
     )
+    _write_manifest(
+        repo,
+        "core",
+        "custom",
+        {
+            "apiVersion": "dpf.dev/v1alpha1",
+            "kind": "DataProduct",
+            "managed": False,
+            "metadata": {"name": "custom", "domain": "core", "owner": "a@b", "tags": ["c"]},
+            "capabilities": {
+                "transformation": {
+                    "provider": "custom_engine",
+                    "marts": [{"name": "mart_custom", "contract": {"uniqueKey": ["id"]}}],
+                }
+            },
+        },
+    )
     venv_py = repo / ".venv" / "bin" / "python"
     venv_py.parent.mkdir(parents=True, exist_ok=True)
     venv_py.write_text("#!/bin/sh\n", encoding="utf-8")
@@ -460,7 +486,8 @@ def test_doctor_fallback_when_allowed_engines_custom(
         lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout="1.0.0\n", stderr=""),
     )
     checks = collect_doctor_checks(repo)
-    assert "sqlmesh" in {c.name for c in checks}
+    assert "duckdb" in {c.name for c in checks}
+    assert "sqlmesh" not in {c.name for c in checks}
 
 
 def test_resolve_workspace_wires_mixed_sqlmesh_and_dbt_products() -> None:
@@ -544,7 +571,8 @@ def test_add_missing_platform_and_runner_edge_cases(
     assert env["HOME"] == str(tmp_path / "local_data" / ".home")
     monkeypatch.undo()
 
-    # doctor collects dbt from product even when platform.yaml only lists sqlmesh
+    # doctor checks dbt product in root fallback when product has no pyproject.toml,
+    # and in isolated product .venv once synced
     repo = tmp_path / "mixed_doc"
     repo.mkdir()
     (repo / "platform.yaml").write_text(
@@ -575,9 +603,9 @@ def test_add_missing_platform_and_runner_edge_cases(
         lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout="1.0.0\n", stderr=""),
     )
     names_mixed = {c.name for c in collect_doctor_checks(repo)}
-    assert {"sqlmesh", "dbt-core", "dbt-duckdb"} <= names_mixed
+    assert {"dbt-core", "dbt-duckdb", "duckdb"} <= names_mixed
 
-    # doctor falls back to sqlmesh when platform.yaml is invalid
+    # doctor handles invalid platform.yaml cleanly
     (repo / "platform.yaml").write_text("not: [valid", encoding="utf-8")
     names_invalid = {c.name for c in collect_doctor_checks(repo)}
-    assert "sqlmesh" in names_invalid
+    assert "workspace .venv" in names_invalid
