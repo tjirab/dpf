@@ -165,6 +165,45 @@ def render_warning_panel(console: Console, title: str, lines: list[str], hint: s
     _render_status_panel(console, title, lines, hint, border_style="yellow")
 
 
+def render_policy_violations(
+    console: Console,
+    violations: list[PolicyViolation],
+    *,
+    has_ratchet_errors: bool = False,
+) -> None:
+    """Render blocking policy errors and non-blocking policy warnings in separate panels."""
+    from rich.markup import escape
+
+    errors = [v for v in violations if v.is_blocking]
+    warnings = [v for v in violations if not v.is_blocking]
+
+    def _format_line(v: PolicyViolation) -> str:
+        prefix = f"[{v.rule_id}] [{v.scope}]" if v.rule_id else f"[{v.scope}]"
+        suffix = " (baselined)" if v.baselined else ""
+        return escape(f"{prefix} {v.message}{suffix}")
+
+    if errors:
+        hint = (
+            "Fix data-product.yaml / platform.yaml or run `dpf check --update-baseline` "
+            "to grandfather ratchet violations."
+            if has_ratchet_errors
+            else "Fix data-product.yaml or platform.yaml and re-run `dpf check`."
+        )
+        render_error_panel(
+            console,
+            f"Policy errors ({len(errors)})",
+            [_format_line(v) for v in errors],
+            hint,
+        )
+    if warnings:
+        render_warning_panel(
+            console,
+            f"Policy warnings ({len(warnings)})",
+            [_format_line(v) for v in warnings],
+            "Warnings are non-blocking (`warn` mode or baselined `ratchet` violations).",
+        )
+
+
 def _make_table(title: str, columns: list[tuple[str, bool]]) -> Table:
     from rich.table import Table
 
@@ -217,11 +256,13 @@ def render_status_table(
         else:
             drift_str = f"[red]{row['drift_count']} drifted[/red]"
 
-        policy_str = (
-            "[green]ok[/green]"
-            if row["policy_count"] == 0
-            else f"[red]{row['policy_count']} error(s)[/red]"
-        )
+        warn_count = row.get("policy_warning_count", 0)
+        if row["policy_count"] > 0:
+            policy_str = f"[red]{row['policy_count']} error(s)[/red]"
+        elif warn_count > 0:
+            policy_str = f"[yellow]{warn_count} warn(s)[/yellow]"
+        else:
+            policy_str = "[green]ok[/green]"
         caps = " -> ".join(row["capabilities"])
         table.add_row(row["product"], row["owner"], caps, mode_str, drift_str, policy_str)
 
@@ -280,7 +321,12 @@ def render_platform_details(console: Console, info: dict[str, Any]) -> None:
         enabled_policies.append(
             f"allowed_export_destinations={','.join(pol['allowed_export_destinations'])}"
         )
+    if pol.get("enforcement"):
+        rules_str = ", ".join(f"{rule}={mode}" for rule, mode in sorted(pol["enforcement"].items()))
+        enabled_policies.append(f"enforcement({rules_str})")
     ws_table.add_row("Policies", ", ".join(enabled_policies) or "none")
+    if info.get("waivers"):
+        ws_table.add_row("Waivers", f"{len(info['waivers'])} configured")
     counts = info["product_counts"]
     ws_table.add_row(
         "Products",
@@ -543,7 +589,7 @@ def build_status_rows(
     if violations is None:
         from dpf.policy import validate_workspace
 
-        violations = validate_workspace(platform, products)
+        violations = validate_workspace(platform, products, root=root)
     if drift_issues is None:
         from dpf.engine import resolve_workspace
         from dpf.synthesizer import check_managed_drift
@@ -573,7 +619,10 @@ def build_status_rows(
             p_drift = sum(
                 1 for d in drift_issues if d.relative_path.as_posix().startswith(product_prefix)
             )
-        p_policy = sum(1 for v in violations if v.scope == dp.qualified_id)
+        p_policy = sum(1 for v in violations if v.is_blocking and v.scope == dp.qualified_id)
+        p_policy_warnings = sum(
+            1 for v in violations if not v.is_blocking and v.scope == dp.qualified_id
+        )
         rows.append(
             {
                 "product": dp.qualified_id,
@@ -582,6 +631,7 @@ def build_status_rows(
                 "managed": dp.managed,
                 "drift_count": p_drift,
                 "policy_count": p_policy,
+                "policy_warning_count": p_policy_warnings,
             }
         )
     return rows

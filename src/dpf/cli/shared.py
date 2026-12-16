@@ -136,9 +136,7 @@ def emit_cli_error(
     if output_format == "json":
         payload: dict[str, Any] = {"ok": False, "error": message}
         if policy_violations:
-            payload["policy_violations"] = [
-                {"scope": v.scope, "message": v.message} for v in policy_violations
-            ]
+            payload["policy_violations"] = [v.to_dict() for v in policy_violations]
         if hint:
             payload["hint"] = hint
         emit_json(payload)
@@ -151,10 +149,19 @@ def emit_cli_error(
             rows = [["ERROR", message]]
         emit_txt(rows)
     elif policy_violations or hint or exit_code != EXIT_RUNTIME_ERROR:
+        from rich.markup import escape
+
         from dpf.ux import render_error_panel
 
         lines = (
-            [f"[{v.scope}] {v.message}" for v in policy_violations]
+            [
+                escape(
+                    f"[{v.scope}] {v.message} [{v.rule_id}]"
+                    if getattr(v, "rule_id", "")
+                    else f"[{v.scope}] {v.message}"
+                )
+                for v in policy_violations
+            ]
             if policy_violations
             else message.splitlines()
         )
@@ -295,7 +302,7 @@ def _run_sync(
 
     from dpf.engine import resolve_workspace
     from dpf.models import discover_products, load_platform_config
-    from dpf.policy import validate_workspace
+    from dpf.policy import blocking_violations, validate_workspace
     from dpf.synthesizer import (
         SyncActionKind,
         apply_sync_plan,
@@ -307,17 +314,18 @@ def _run_sync(
     try:
         platform = load_platform_config(root)
         products = discover_products(root)
+        violations = validate_workspace(platform, products, root=root)
     except (FileNotFoundError, ValueError, yaml.YAMLError) as exc:
         emit_cli_error(str(exc), output_format, exit_code=EXIT_RUNTIME_ERROR)
 
-    violations = validate_workspace(platform, products)
-    if violations:
+    errors = blocking_violations(violations)
+    if errors:
         emit_cli_error(
             "Policy validation failed",
             output_format,
             hint="Fix data-product.yaml or platform.yaml and re-run `dpf check`.",
             exit_code=EXIT_VALIDATION_ERROR,
-            policy_violations=violations,
+            policy_violations=errors,
         )
 
     wir, specs = resolve_workspace(platform, products, root=root)

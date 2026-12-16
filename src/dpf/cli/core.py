@@ -263,14 +263,33 @@ def sync(
     is_flag=True,
     help="Treat orphaned managed files as validation errors instead of warnings.",
 )
+@click.option(
+    "--update-baseline",
+    is_flag=True,
+    help="Write current ratchet-mode policy violations to .dpf-baseline.json.",
+)
 @with_output_options
-def check(root_dir: Path, show_diff: bool, strict: bool, output_format: OutputFormat) -> None:
+def check(
+    root_dir: Path,
+    show_diff: bool,
+    strict: bool,
+    update_baseline: bool,
+    output_format: OutputFormat,
+) -> None:
     """Validate manifests, platform policies, contracts, and managed-file drift."""
     import yaml
 
     from dpf.engine import resolve_workspace
     from dpf.models import discover_products, load_platform_config
-    from dpf.policy import validate_workspace
+    from dpf.policy import (
+        BASELINE_FILENAME,
+        blocking_violations,
+        collect_ratchet_violations,
+        resolve_enforcement_mode,
+        validate_workspace,
+        warning_violations,
+        write_baseline,
+    )
     from dpf.synthesizer import (
         check_managed_drift,
         compute_unified_diff,
@@ -284,39 +303,78 @@ def check(root_dir: Path, show_diff: bool, strict: bool, output_format: OutputFo
     except (FileNotFoundError, ValueError, yaml.YAMLError) as exc:
         emit_cli_error(str(exc), output_format, exit_code=EXIT_RUNTIME_ERROR)
 
-    violations = validate_workspace(platform, products)
+    ratchet_items = []
+    if update_baseline:
+        ratchet_items = collect_ratchet_violations(platform, products)
+        write_baseline(root, ratchet_items)
+
+    try:
+        violations = validate_workspace(platform, products, root=root)
+    except ValueError as exc:
+        emit_cli_error(str(exc), output_format, exit_code=EXIT_RUNTIME_ERROR)
+
+    errors = blocking_violations(violations)
+    warnings = warning_violations(violations)
     wir, specs = resolve_workspace(platform, products, root=root)
     drift = check_managed_drift(root, specs)
     orphans = find_orphaned_managed_files(root, specs, unmanaged_paths=wir.unmanaged_files)
     managed_count = sum(1 for s in specs if s.ownership.value == "managed")
-    ok = not violations and not drift and (not strict or not orphans)
+    ok = not errors and not drift and (not strict or not orphans)
 
     if output_format == "json":
-        emit_json(
-            {
-                "ok": ok,
-                "products": len(products),
-                "managed_files": managed_count,
-                "policy_violations": [
-                    {"scope": v.scope, "message": v.message} for v in violations
-                ],
-                "drift_issues": [
-                    {"path": d.relative_path.as_posix(), "reason": d.reason} for d in drift
-                ],
-                "orphaned_files": [
-                    {"path": o.relative_path.as_posix(), "reason": o.reason} for o in orphans
-                ],
-            }
-        )
+        payload: dict[str, Any] = {
+            "ok": ok,
+            "products": len(products),
+            "managed_files": managed_count,
+            "policy_errors": len(errors),
+            "policy_warnings": len(warnings),
+            "policy_violations": [v.to_dict() for v in violations],
+            "drift_issues": [
+                {"path": d.relative_path.as_posix(), "reason": d.reason} for d in drift
+            ],
+            "orphaned_files": [
+                {"path": o.relative_path.as_posix(), "reason": o.reason} for o in orphans
+            ],
+        }
+        if update_baseline:
+            payload["baseline_updated"] = True
+            payload["baseline_file"] = BASELINE_FILENAME
+            payload["baselined_count"] = len(ratchet_items)
+        emit_json(payload)
         raise SystemExit(0 if ok else EXIT_VALIDATION_ERROR)
 
     if output_format == "txt":
+        rows: list[list[str]] = []
+        if update_baseline:
+            rows.append(["BASELINE", BASELINE_FILENAME, f"entries={len(ratchet_items)}"])
         if ok:
-            rows = [["OK", f"products={len(products)}", f"managed={managed_count}"]]
+            rows.append(["OK", f"products={len(products)}", f"managed={managed_count}"])
+            rows.extend(
+                [
+                    [
+                        "POLICY_WARN",
+                        w.rule_id,
+                        w.scope,
+                        f"(baselined) {w.message}" if w.baselined else w.message,
+                    ]
+                    for w in warnings
+                ]
+            )
             rows.extend([["ORPHAN", o.relative_path.as_posix(), o.reason] for o in orphans])
             emit_txt(rows)
             return
-        rows = [["POLICY", v.scope, v.message] for v in violations]
+        rows.extend([["POLICY", e.rule_id, e.scope, e.message] for e in errors])
+        rows.extend(
+            [
+                [
+                    "POLICY_WARN",
+                    w.rule_id,
+                    w.scope,
+                    f"(baselined) {w.message}" if w.baselined else w.message,
+                ]
+                for w in warnings
+            ]
+        )
         rows.extend([["DRIFT", d.relative_path.as_posix(), d.reason] for d in drift])
         rows.extend([["ORPHAN", o.relative_path.as_posix(), o.reason] for o in orphans])
         emit_txt(rows)
@@ -324,16 +382,24 @@ def check(root_dir: Path, show_diff: bool, strict: bool, output_format: OutputFo
 
     from rich.markup import escape
 
-    from dpf.ux import render_diff, render_error_panel, render_warning_panel
+    from dpf.ux import (
+        render_diff,
+        render_error_panel,
+        render_policy_violations,
+        render_warning_panel,
+    )
 
     out = _get_console()
-    if violations:
-        render_error_panel(
-            out,
-            f"Policy errors ({len(violations)})",
-            [f"[{v.scope}] {v.message}" for v in violations],
-            "Fix data-product.yaml or platform.yaml and re-run `dpf check`.",
+    if update_baseline:
+        out.print(
+            f"[cyan]Updated baseline[/cyan]: {BASELINE_FILENAME} "
+            f"({len(ratchet_items)} ratchet violation(s))."
         )
+    if violations:
+        has_ratchet_errors = any(
+            resolve_enforcement_mode(platform, e.rule_id) == "ratchet" for e in errors
+        )
+        render_policy_violations(out, violations, has_ratchet_errors=has_ratchet_errors)
 
     if drift:
         render_error_panel(
@@ -360,9 +426,10 @@ def check(root_dir: Path, show_diff: bool, strict: bool, output_format: OutputFo
     if not ok:
         raise SystemExit(EXIT_VALIDATION_ERROR)
 
+    warn_suffix = f" ({len(warnings)} warning(s))" if warnings else ""
     out.print(
         f"[green]Check passed[/green]: {len(products)} data product(s), "
-        f"{managed_count} managed file(s) verified."
+        f"{managed_count} managed file(s) verified{warn_suffix}."
     )
 
 

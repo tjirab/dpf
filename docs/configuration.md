@@ -76,6 +76,29 @@ policies:
 | `policies` | `generateDagster` | `bool` | `false` | Emit `orchestration/dagster_definitions.py` via `DagsterWorkspaceProvider`. |
 | `policies` | `generateCatalog` | `bool` | `false` | Emit `catalog/catalog.yaml`, `catalog/CATALOG.md`, and `catalog/index.html` via `CatalogWorkspaceProvider`. |
 | `policies` | `allowedExportDestinations` | `list[str] \| null` | `null` | Optional allow-list restricting `export.targets[].destination`. |
+| `policies` | `enforcement` | `dict[str, "warn" \| "ratchet" \| "error"]` | `{}` | Per-rule enforcement tier (`warn`: report only, `ratchet`: grandfather `.dpf-baseline.json` entries and fail on new violations, `error`: always fail CI). |
+| `waivers` | `waivers` | `list[PolicyWaiver]` | `[]` | Platform-level time-boxed policy waivers (`rule`, `reason`, `expires`, optional `scope`). |
+
+### Tiered Enforcement & Expiring Waivers
+
+Configure per-rule enforcement in `platform.yaml` under `policies.enforcement`:
+
+```yaml
+policies:
+  enforcement:
+    require_owner: warn
+    require_mart_contracts: ratchet
+    allow_custom_ingestion: error
+waivers:
+  - rule: require_domain_tag
+    scope: billing/invoices # omit or use "*" for workspace-wide
+    reason: "Legacy product awaiting domain classification"
+    expires: 2026-12-31
+```
+
+- **Built-in `rule_id` values**: `duplicate_product`, `require_owner`, `require_domain_tag`, `provider_allowlist`, `bi_requires_mart`, `api_requires_mart`, `require_mart_contracts`, `export_mart_exists`, `allowed_export_destinations`, `consumes_self`, `consumes_target_exists`, `consumes_mart_exists`, `consumes_cycle`, `require_merge_primary_key`, `allow_custom_ingestion`, `enforce_consumer_separation`, `max_consumes_depth` (and external `dpf.policies` plugin names). Both `snake_case` and `camelCase` keys are accepted.
+- **`ratchet` mode & `.dpf-baseline.json`**: Run `dpf check --update-baseline` to record active `ratchet`-mode violations in `.dpf-baseline.json` at the monorepo root. Baselined violations render as warnings and exit `0`; any newly introduced violation fails with exit code `2`.
+- **Expiring waivers**: Waivers may be declared on `platform.yaml` or on an individual `data-product.yaml`. Once `expires` (`YYYY-MM-DD`) is in the past, the waiver stops suppressing the underlying rule and emits a blocking `expired_waiver` error.
 
 ---
 
@@ -142,3 +165,4 @@ capabilities:
 - **`consumes`**: Entries must match `<domain>/<name>.<mart>` (lowercase `snake_case`). `validate_workspace()` rejects unknown upstream products, unknown upstream marts, self-references, and dependency cycles.
 - **`export`**: When `transformation` is configured, `export.targets[].fromMart` must reference a mart declared in `transformation.marts`.
 - **`bi` / `api`**: Must declare at least one entry in `consumes` or local `transformation.marts`.
+- **`waivers`**: Optional list of scoped, time-boxed exceptions (`rule`, `reason`, `expires` as `YYYY-MM-DD`, optional `scope` matching `<domain>/<name>`). Expired waivers automatically revert to violations and fail `dpf check` with an `expired_waiver` error.

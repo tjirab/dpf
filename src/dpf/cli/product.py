@@ -159,7 +159,7 @@ def product_add(
         discover_available_upstream_marts,
     )
     from dpf.models import DataProduct, LoadedProduct, discover_products, load_platform_config
-    from dpf.policy import validate_workspace
+    from dpf.policy import blocking_violations, validate_workspace
     from dpf.ux import normalize_transform_engine, prompt_add_options
 
     source_type = "custom"
@@ -321,14 +321,14 @@ def product_add(
         *existing_products,
         LoadedProduct(manifest=candidate, path=product_rel),
     ]
-    violations = validate_workspace(platform, candidate_products)
-    if violations:
+    errors = blocking_violations(validate_workspace(platform, candidate_products, root=root))
+    if errors:
         emit_cli_error(
             "Policy validation failed",
             output_format,
             hint="Adjust options or platform.yaml and re-run `dpf product add`.",
             exit_code=EXIT_VALIDATION_ERROR,
-            policy_violations=violations,
+            policy_violations=errors,
         )
 
     product_dir.mkdir(parents=True, exist_ok=True)
@@ -451,7 +451,7 @@ def product_adopt(
         load_platform_config,
         resolve_products_root,
     )
-    from dpf.policy import validate_workspace
+    from dpf.policy import blocking_violations, validate_workspace
 
     if root_dir is not None:
         root = root_dir.resolve()
@@ -531,12 +531,12 @@ def product_adopt(
         existing_products = discover_products(root, products_dir=platform.defaults.products_dir)
         filtered_existing = [p for p in existing_products if p.path != rel_path]
         candidate_products = [*filtered_existing, LoadedProduct(manifest=candidate, path=rel_path)]
-        violations = validate_workspace(platform, candidate_products)
-        if violations:
+        errors = blocking_violations(validate_workspace(platform, candidate_products, root=root))
+        if errors:
             _handle_lifecycle_error(
                 LifecycleError(
                     "Policy validation failed",
-                    violations=violations,
+                    violations=errors,
                     hint=(
                         "Adjust --owner/--tag/--consume or platform.yaml "
                         "and re-run `dpf product adopt`."
