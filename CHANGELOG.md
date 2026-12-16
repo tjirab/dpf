@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.5.0](https://github.com/tjirab/dpf/compare/v0.4.0...v0.5.0) (2026-12-16)
+
+
+### ⚠ BREAKING CHANGES
+
+* **cli:** streamline CLI into check/doctor/status, dpf product group, and design guardrails ([#60](https://github.com/tjirab/dpf/issues/60))
+
+### Features
+
+* **cli:** streamline CLI into check/doctor/status, dpf product group, and design guardrails ([#60](https://github.com/tjirab/dpf/issues/60)) ([6bd362a](https://github.com/tjirab/dpf/commit/6bd362ad2b080b4b5c20145c193516d3b95e6e36))
+
+
+### Bug Fixes
+
+* **policy:** exclude cyclic products from consumes depth checks ([#59](https://github.com/tjirab/dpf/issues/59)) ([5fff003](https://github.com/tjirab/dpf/commit/5fff00329272529b6ebd1c39aeef56ee27e71d1d))
+
 ## [0.4.0](https://github.com/tjirab/dpf/compare/v0.3.0...v0.4.0) (2026-12-14)
 
 
