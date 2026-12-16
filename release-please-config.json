@@ -5,6 +5,7 @@
       "release-type": "python",
       "package-name": "dpf",
       "include-component-in-tag": false,
+      "bump-minor-pre-major": true,
       "extra-files": [
         {
           "type": "generic",
