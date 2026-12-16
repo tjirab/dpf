@@ -50,13 +50,14 @@ Synthesize `[MANAGED]` files and create missing `[SCAFFOLD]` files across the mo
 
 ### `dpf check`
 
-Deterministic CI and contract validation gate: validates manifests, platform policies, mart contracts, cross-product `consumes` references, and SHA-256 `[MANAGED]` file checksums. Supports `-o/--output` and `--json`.
+Deterministic CI and contract validation gate: validates manifests, platform policies (respecting `policies.enforcement` tiers and active waivers), mart contracts, cross-product `consumes` references, and SHA-256 `[MANAGED]` file checksums. Exits `0` when only `warn`-mode or baselined `ratchet` findings exist, and exits `2` on `error`-mode violations, unbaselined `ratchet` violations, expired waivers, managed-file drift, or `--strict` orphans. Supports `-o/--output` and `--json`.
 
 | Option | Default | Description |
 | :--- | :--- | :--- |
 | `--path PATH` | `.` | Monorepo root directory. |
 | `--diff` | `False` | Show unified diffs for drifted managed files. |
 | `--strict` | `False` | Treat orphaned managed files as validation errors (exit code `2`). |
+| `--update-baseline` | `False` | Write current active `ratchet`-mode violations to `.dpf-baseline.json`. |
 
 ---
 

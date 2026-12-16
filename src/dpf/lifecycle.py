@@ -21,7 +21,7 @@ from dpf.models import (
     parse_consume_ref,
     resolve_products_root,
 )
-from dpf.policy import PolicyViolation, validate_workspace
+from dpf.policy import PolicyViolation, blocking_violations, validate_workspace
 from dpf.synthesizer import _IGNORED_SCAN_DIRS, _read_managed_header
 from dpf.ux import EXIT_RUNTIME_ERROR, EXIT_VALIDATION_ERROR
 
@@ -372,7 +372,9 @@ def _validate_and_commit(
         else p
         for p in products
     ]
-    violations = validate_workspace(platform, candidate_products)
+    violations = blocking_violations(
+        validate_workspace(platform, candidate_products, root=root)
+    )
     if violations:
         raise LifecycleError(
             "Policy validation failed",
@@ -1113,7 +1115,7 @@ def remove_product(
         root, product_id, require_managed=False
     )
     remaining = [p for p in products if p.manifest.qualified_id != product_id]
-    violations = validate_workspace(platform, remaining)
+    violations = blocking_violations(validate_workspace(platform, remaining, root=root))
     if violations:
         raise LifecycleError(
             f"Cannot remove '{product_id}' because downstream products depend on it",

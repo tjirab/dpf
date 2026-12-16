@@ -580,7 +580,9 @@ def test_mesh_fitness_ignores_cyclic_paths_when_measuring_depth(order: str) -> N
     # The app still has a valid two-hop path through stage, regardless of the cycle.
     assert [v for v in violations if "maxConsumesDepth" in v.message] == [
         PolicyViolation(
-            "core/app", "Consumes chain depth 2 exceeds platform limit maxConsumesDepth=1"
+            "core/app",
+            "Consumes chain depth 2 exceeds platform limit maxConsumesDepth=1",
+            rule_id="max_consumes_depth",
         )
     ]
 
@@ -613,7 +615,9 @@ def test_mesh_fitness_counts_downstream_hops_into_cycle(order: str) -> None:
     assert any("Circular consumes dependency" in v.message for v in violations)
     assert [v for v in violations if "maxConsumesDepth" in v.message] == [
         PolicyViolation(
-            "core/d", "Consumes chain depth 2 exceeds platform limit maxConsumesDepth=1"
+            "core/d",
+            "Consumes chain depth 2 exceeds platform limit maxConsumesDepth=1",
+            rule_id="max_consumes_depth",
         )
     ]
 

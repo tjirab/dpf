@@ -26,7 +26,12 @@ from dpf.models import (
     resolve_products_root,
 )
 from dpf.plugins import list_registered_providers
-from dpf.policy import PolicyViolation, validate_workspace
+from dpf.policy import (
+    PolicyViolation,
+    blocking_violations,
+    validate_workspace,
+    warning_violations,
+)
 from dpf.runner import collect_doctor_checks, required_packages_for_product
 from dpf.synthesizer import DriftIssue, check_managed_drift, find_orphaned_managed_files
 from dpf.upgrade import detect_editable_install
@@ -241,7 +246,17 @@ def _build_workspace_metadata(
             "max_consumes_depth": platform.policies.max_consumes_depth,
             "enforce_consumer_separation": platform.policies.enforce_consumer_separation,
             "allowed_export_destinations": platform.policies.allowed_export_destinations,
+            "enforcement": dict(platform.policies.enforcement),
         },
+        "waivers": [
+            {
+                "rule": w.rule,
+                "scope": w.scope,
+                "reason": w.reason,
+                "expires": w.expires.isoformat(),
+            }
+            for w in platform.waivers
+        ],
         "product_counts": {
             "total": len(products),
             "managed": managed_count,
@@ -276,7 +291,7 @@ def collect_workspace_status(root: Path, *, include_platform: bool = False) -> d
     """Collect workspace fleet summary, orphan count, and optional platform metadata."""
     platform = load_platform_config(root)
     products = discover_products(root)
-    violations = validate_workspace(platform, products)
+    violations = validate_workspace(platform, products, root=root)
     wir, specs = resolve_workspace(platform, products, root=root)
     drift_issues = check_managed_drift(root, specs)
     orphans = find_orphaned_managed_files(root, specs, unmanaged_paths=wir.unmanaged_files)
@@ -302,6 +317,7 @@ def collect_workspace_status(root: Path, *, include_platform: bool = False) -> d
         payload["defaults"] = ws_meta["defaults"]
         payload["providers"] = ws_meta["providers"]
         payload["policies"] = ws_meta["policies"]
+        payload["waivers"] = ws_meta["waivers"]
         payload["product_counts"] = ws_meta["product_counts"]
         payload["plugins"] = [
             {"group": item.group, "name": item.name, "source": item.source}
@@ -406,7 +422,9 @@ def _build_product_info(
         drift_count = sum(
             1 for d in drift_issues if d.relative_path.as_posix().startswith(product_prefix)
         )
-    policy_violation_count = sum(1 for v in violations if v.scope == dp.qualified_id)
+    policy_violation_count = sum(
+        1 for v in violations if v.is_blocking and v.scope == dp.qualified_id
+    )
 
     return {
         "platform": platform.metadata.name,
@@ -470,7 +488,7 @@ def collect_product_info(root: Path, product_id: str) -> dict[str, Any]:
             f"{resolve_products_root(root, platform.defaults.products_dir)}"
         )
 
-    violations = validate_workspace(platform, products)
+    violations = validate_workspace(platform, products, root=root)
     wir, specs = resolve_workspace(platform, products, root=root)
     drift_issues = check_managed_drift(root, specs)
     return _build_product_info(root, platform, target, wir, violations, drift_issues)
@@ -601,24 +619,38 @@ def collect_doctor_report(
             )
         )
 
-    violations = validate_workspace(platform, products)
+    violations = validate_workspace(platform, products, root=root)
     wir, specs = resolve_workspace(platform, products, root=root)
     drift_issues = check_managed_drift(root, specs)
     orphans = find_orphaned_managed_files(root, specs, unmanaged_paths=wir.unmanaged_files)
     plugins = list_registered_providers()
 
     if scope in ("all", "workspace"):
+        errors = blocking_violations(violations)
+        warnings = warning_violations(violations)
+        if errors:
+            policy_status: CheckStatus = "fail"
+            policy_detail = (
+                f"{len(errors)} error(s)"
+                + (f", {len(warnings)} warning(s)" if warnings else "")
+                + ": "
+                + "; ".join(f"[{v.scope}] {v.message}" for v in errors[:3])
+            )
+        elif warnings:
+            policy_status = "warn"
+            policy_detail = (
+                f"0 error(s), {len(warnings)} warning(s): "
+                + "; ".join(f"[{v.scope}] {v.message}" for v in warnings[:3])
+            )
+        else:
+            policy_status = "ok"
+            policy_detail = "0 violation(s)"
         checks.append(
             DiagnosticCheck(
                 category="workspace",
                 name="policies",
-                status="ok" if not violations else "fail",
-                detail=(
-                    "0 violation(s)"
-                    if not violations
-                    else f"{len(violations)} violation(s): "
-                    + "; ".join(f"[{v.scope}] {v.message}" for v in violations[:3])
-                ),
+                status=policy_status,
+                detail=policy_detail,
                 hint="" if not violations else "Run `dpf check` for full policy details.",
             )
         )
@@ -658,9 +690,7 @@ def collect_doctor_report(
         "prod_engine": platform.defaults.prod_engine,
         "product_count": len(products),
         "plugin_count": len(plugins),
-        "policy_violations": [
-            {"scope": v.scope, "message": v.message} for v in violations
-        ],
+        "policy_violations": [v.to_dict() for v in violations],
         "drift_issues": [
             {"path": d.relative_path.as_posix(), "reason": d.reason} for d in drift_issues
         ],

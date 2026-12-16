@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+from datetime import date, datetime
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
@@ -11,6 +12,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 ProdEngine = Literal["snowflake", "bigquery", "postgres", "motherduck"]
+EnforcementMode = Literal["warn", "ratchet", "error"]
 _DPF_SPEC_RE = re.compile(r"^dpf(?:\s|$|[<>=!~@\[])", re.IGNORECASE)
 _VERSION_OP_RE = re.compile(r"^(?:>=|<=|==|!=|~=|===|>|<)")
 _CONSUME_REF_RE = re.compile(r"^([a-z][a-z0-9_]*)/([a-z][a-z0-9_]*)\.([a-z][a-z0-9_]*)$")
@@ -145,6 +147,40 @@ class FitnessFunctionsPolicy(_StrictModel):
     fail_under: int | None = Field(default=None, alias="failUnder", ge=0, le=100)
 
 
+class PolicyWaiver(_StrictModel):
+    """Scoped, time-boxed exception waiving a policy rule until an expiry date."""
+
+    rule: str = Field(min_length=1)
+    reason: str = Field(min_length=1)
+    expires: date
+    scope: str | None = None
+
+    @field_validator("rule", "reason")
+    @classmethod
+    def _validate_non_empty_text(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Waiver 'rule' and 'reason' must be non-empty")
+        return cleaned
+
+    @field_validator("expires", mode="before")
+    @classmethod
+    def _validate_expires(cls, value: object) -> object:
+        if isinstance(value, (datetime, bool, int, float)):
+            raise ValueError("Waiver 'expires' must be an ISO date (YYYY-MM-DD)")
+        return value
+
+    @field_validator("scope")
+    @classmethod
+    def _validate_scope(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Waiver 'scope' cannot be blank when specified")
+        return cleaned
+
+
 class PlatformPolicies(_StrictModel):
     require_owner: bool = Field(default=True, alias="requireOwner")
     require_domain_tag: bool = Field(default=True, alias="requireDomainTag")
@@ -169,6 +205,20 @@ class PlatformPolicies(_StrictModel):
     allowed_export_destinations: list[str] | None = Field(
         default=None, alias="allowedExportDestinations"
     )
+    enforcement: dict[str, EnforcementMode] = Field(default_factory=dict)
+
+    @field_validator("enforcement")
+    @classmethod
+    def _validate_enforcement(
+        cls, value: dict[str, EnforcementMode]
+    ) -> dict[str, EnforcementMode]:
+        cleaned: dict[str, EnforcementMode] = {}
+        for key, mode in value.items():
+            rule_key = key.strip()
+            if not rule_key:
+                raise ValueError("policies.enforcement rule keys cannot be empty")
+            cleaned[rule_key] = mode
+        return cleaned
 
 
 class PlatformConfig(_StrictModel):
@@ -180,6 +230,7 @@ class PlatformConfig(_StrictModel):
     defaults: PlatformDefaults = Field(default_factory=PlatformDefaults)
     providers: PlatformProviders = Field(default_factory=PlatformProviders)
     policies: PlatformPolicies = Field(default_factory=PlatformPolicies)
+    waivers: list[PolicyWaiver] = Field(default_factory=list)
 
 
 class ProductMetadata(_StrictModel):
@@ -294,6 +345,7 @@ class DataProduct(_StrictModel):
     consumes: list[str] = Field(default_factory=list)
     dependencies: list[str] = Field(default_factory=list)
     capabilities: ProductCapabilities
+    waivers: list[PolicyWaiver] = Field(default_factory=list)
 
     @field_validator("unmanaged_files")
     @classmethod
@@ -337,6 +389,16 @@ class DataProduct(_StrictModel):
         if not any([value.ingestion, value.transformation, value.export, value.bi, value.api]):
             raise ValueError("DataProduct must declare at least one capability")
         return value
+
+    @model_validator(mode="after")
+    def _validate_waiver_scopes(self) -> DataProduct:
+        for waiver in self.waivers:
+            if waiver.scope is not None and waiver.scope != self.qualified_id:
+                raise ValueError(
+                    f"Product waiver scope '{waiver.scope}' does not match product "
+                    f"'{self.qualified_id}'"
+                )
+        return self
 
     @property
     def qualified_id(self) -> str:
