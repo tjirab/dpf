@@ -85,7 +85,7 @@ def test_capture_schema_cli_lazy_import(
     runner = CliRunner()
     assert runner.invoke(main, ["init", "acme", "--path", str(repo)]).exit_code == 0
     add_res = runner.invoke(
-        main, ["add", "billing/invoices", "--no-install", "--path", str(repo)]
+        main, ["product", "add", "billing/invoices", "--no-install", "--path", str(repo)]
     )
     assert add_res.exit_code == 0
 
@@ -96,6 +96,13 @@ def test_capture_schema_cli_lazy_import(
         return out_path
 
     monkeypatch.setattr("dpf.runner.capture_raw_schemas", _fake_capture)
-    res = runner.invoke(main, ["capture-schema", "billing/invoices", "--path", str(repo)])
+    res = runner.invoke(
+        main, ["dev", "billing/invoices", "--capture-schema-only", "--path", str(repo)]
+    )
     assert res.exit_code == 0, res.output
     assert "Captured raw schema" in res.output
+
+    res_err = runner.invoke(
+        main, ["dev", "missing/product", "--capture-schema-only", "--path", str(repo)]
+    )
+    assert res_err.exit_code != 0

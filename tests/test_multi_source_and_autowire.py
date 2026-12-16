@@ -230,8 +230,8 @@ def test_adding_new_resource_autowires_registry_and_preserves_existing_scaffolds
     ext_models = (prod_dir / "transform" / "external_models.yaml").read_text(encoding="utf-8")
     assert "raw_billing_invoices.credit_notes" in ext_models
 
-    # Verify dpf info shows flattened resources & sources list
-    info_res = runner.invoke(main, ["info", "billing/invoices", "--json", "--path", str(repo)])
+    # Verify dpf status shows flattened resources & sources list
+    info_res = runner.invoke(main, ["status", "billing/invoices", "--json", "--path", str(repo)])
     assert info_res.exit_code == 0
     import json
 

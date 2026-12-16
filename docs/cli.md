@@ -1,6 +1,6 @@
 # CLI Commands
 
-Every `dpf` command operates relative to `--path` (default `.`). Machine-readable commands support `-o/--output [table|json|txt]` and `--json`.
+Every workspace command operates relative to `--path` (default `.` for workspace commands; auto-detected from parent directories for `dpf product adopt`). Machine-readable commands support `-o/--output [table|json|txt]` and `--json`, returning JSON object envelopes with `"ok": bool` and suppressing interactive prompts whenever output format is not `table`.
 
 ---
 
@@ -9,16 +9,16 @@ Every `dpf` command operates relative to `--path` (default `.`). Machine-readabl
 | Code | Constant | Meaning |
 | ---: | :--- | :--- |
 | `0` | `EXIT_OK` | Command completed with no policy, drift, or runtime errors. |
-| `1` | `EXIT_RUNTIME_ERROR` | Missing config/product, invalid YAML or identifier, `dpf dev` step failure, or failed `dpf doctor` / `dpf debug` check. |
-| `2` | `EXIT_VALIDATION_ERROR` | Policy violation, managed-file checksum/parity drift, or orphaned managed files under `dpf check --strict`. |
+| `1` | `EXIT_RUNTIME_ERROR` | Missing config/product, invalid YAML or identifier, `dpf dev` step failure, or toolchain/runtime failure in `dpf doctor`. |
+| `2` | `EXIT_VALIDATION_ERROR` | Policy violation, managed-file checksum/parity drift, orphaned managed files under `dpf check --strict`, or pure policy/drift failures in `dpf doctor`. |
 
 ---
 
-## Command Reference
+## Core Commands
 
 ### `dpf init [NAME]`
 
-Initialize a new `dpf` monorepo with `platform.yaml`, `uv` workspace `pyproject.toml`, `.gitignore`, and `.github/workflows/dpf-check.yml`.
+Initialize a new `dpf` monorepo with `platform.yaml`, `uv` workspace `pyproject.toml`, `.gitignore`, and `.github/workflows/dpf-check.yml`. Supports `-o/--output` and `--json`.
 
 | Option | Default | Description |
 | :--- | :--- | :--- |
@@ -27,13 +27,58 @@ Initialize a new `dpf` monorepo with `platform.yaml`, `uv` workspace `pyproject.
 | `--transform-engine` | `sqlmesh` | Default transformation engine (`sqlmesh`, `dbt`, `dbt-core`, `both`). |
 | `--allow-transform-engine` | `()` | Additional transformation engines to allow in `platform.yaml` (repeatable). |
 | `--dpf-version` | `None` | Optional PEP 508 specifier, version, git/file URL, or local path for root `[dependency-groups].dev`. |
+| `--tff / --no-tff` | `--no-tff` | Enable transformation fitness functions (`tff`) config and CI checks. |
+| `--tff-fail-under INTEGER` | `None` | Minimum `tff` health score (0–100) required in CI (implies `--tff`). |
 | `--interactive / --non-interactive` | auto | Force or disable interactive onboarding prompts. |
 
 ---
 
-### `dpf add [PRODUCT]`
+### `dpf sync`
 
-Add a new data product (`<domain>/<name>`) and synthesize its product and workspace files.
+Synthesize `[MANAGED]` files and create missing `[SCAFFOLD]` files across the monorepo (`ProductIR` -> `WorkspaceIR`). Supports `-o/--output` and `--json`.
+
+| Option | Default | Description |
+| :--- | :--- | :--- |
+| `--path PATH` | `.` | Monorepo root directory. |
+| `--dry-run` | `False` | Preview file actions (`create`, `update`, `unchanged`, `delete`) without writing. |
+| `--diff` | `False` | Display colorized unified diffs for changed files. |
+| `--prune` | `False` | Delete orphaned `[MANAGED]` files no longer declared in manifests. |
+| `--force` | `False` | Overwrite locally modified `[MANAGED]` files. |
+| `--install` | `False` | Run `uv sync` after syncing files (ignored with `--dry-run`). |
+
+---
+
+### `dpf check`
+
+Deterministic CI and contract validation gate: validates manifests, platform policies, mart contracts, cross-product `consumes` references, and SHA-256 `[MANAGED]` file checksums. Supports `-o/--output` and `--json`.
+
+| Option | Default | Description |
+| :--- | :--- | :--- |
+| `--path PATH` | `.` | Monorepo root directory. |
+| `--diff` | `False` | Show unified diffs for drifted managed files. |
+| `--strict` | `False` | Treat orphaned managed files as validation errors (exit code `2`). |
+
+---
+
+### `dpf affected`
+
+Compute `<domain>/<name>` products impacted by git diff or explicit `--changed-file` paths (including transitive downstream consumers). Supports `-o/--output` and `--json` (`{"ok": true, "products": [...]}`).
+
+| Option | Default | Description |
+| :--- | :--- | :--- |
+| `--path PATH` | `.` | Monorepo root directory. |
+| `--base TEXT` | `origin/main` | Git base ref for `git diff --name-only <base>...HEAD`. |
+| `--changed-file TEXT` | `()` | Explicit changed file path(s) instead of running `git diff` (repeatable). |
+
+---
+
+## Product Lifecycle (`dpf product`)
+
+All product manifest and lifecycle commands live under `dpf product` and support `-o/--output` and `--json`.
+
+### `dpf product add [PRODUCT]`
+
+Add a new data product (`<domain>/<name>`) and synthesize its product and workspace files. Passing an explicit `PRODUCT` skips the interactive wizard unless `--interactive` is set.
 
 | Option | Default | Description |
 | :--- | :--- | :--- |
@@ -57,62 +102,90 @@ Add a new data product (`<domain>/<name>`) and synthesize its product and worksp
 
 ---
 
-### `dpf update [PRODUCT]`
+### `dpf product adopt TARGET_PATH`
 
-Interactively or via flags update metadata (`--owner`, `--add-tag`, `--remove-tag`), capabilities (`--add-capability`, `--remove-capability`), capability settings (`--schedule`, `--bi-title`, `--bi-port`, `--api-title`, `--api-port`), and upstream `consumes` (`--add-consume`, `--remove-consume`) on a managed product while preserving comments in `data-product.yaml`.
+Inspect an existing dbt (`dbt_project.yml`) or SQLMesh (`config.yaml` + `models/`) project in place and scaffold a `managed: false` `data-product.yaml` manifest without generating CI, packaging, or orchestration files. Enables `dpf check`, `dpf lineage`, `dpf explore`, and `dpf affected` on brownfield repositories.
 
-Supports `--path`, `--dry-run`, `--diff`, `--sync / --no-sync`, `--prune / --no-prune`, `--install / --no-install`, `--interactive / --non-interactive`, `-o/--output`, and `--json`.
+| Option | Default | Description |
+| :--- | :--- | :--- |
+| `--path PATH` | auto-detect | Monorepo root containing `platform.yaml` (auto-detected from parent directories if omitted). |
+| `--domain TEXT` | inferred | Override inferred `<domain>` identifier. |
+| `--name TEXT` | inferred | Override inferred `<name>` identifier. |
+| `--owner TEXT` | `data-team@example.com` | Product owner written to `metadata.owner`. |
+| `--tag TEXT` | `adopted` | Metadata tag (repeatable). |
+| `--consume TEXT` | `()` | Upstream mart to consume (`<domain>/<name>.<mart>`, repeatable). |
+| `--force` | `False` | Overwrite an existing `data-product.yaml` in `TARGET_PATH`. |
+| `--dry-run` | `False` | Preview the generated manifest without writing to disk. |
 
 ---
 
-### `dpf capability`
+### `dpf product update [PRODUCT]`
+
+Interactively or via flags update metadata (`--owner`, `--add-tag`, `--remove-tag`) and existing capability settings (`--schedule`, `--bi-title`, `--bi-port`, `--api-title`, `--api-port`) on a managed product while preserving comments in `data-product.yaml`. Use `dpf product capability` and `dpf product consume` to add/remove capabilities or `consumes` references.
+
+Supports `--path`, `--dry-run`, `--diff`, `--sync / --no-sync`, `--prune / --no-prune`, `--interactive / --non-interactive`, `-o/--output`, and `--json`.
+
+---
+
+### `dpf product capability`
 
 Add or remove capabilities (`ingestion`, `transformation`, `export`, `bi`, `api`) on an existing managed product.
 
-- `dpf capability add PRODUCT [CAPABILITY_NAME]` — Add and configure a capability (interactive prompts when `CAPABILITY_NAME` is omitted or `--interactive` is set, or via flags such as `--transform-engine`, `--mart-name`, `--source-type`, `--source-name`, `--resource`, `--write-disposition`, `--primary-key`, `--no-primary-key`, `--schedule`, `--target-name`, `--from-mart`, `--destination`, `--format`, `--endpoint-env`, `--bi-title`, `--bi-port`, `--api-title`, `--api-port`). Supports `--install / --no-install`.
-- `dpf capability remove PRODUCT [CAPABILITY_NAME]` — Remove a capability, prune orphaned `[MANAGED]` files (`--prune` by default), and preserve/report user-owned domain files.
+- `dpf product capability add PRODUCT [CAPABILITY_NAME]` — Add and configure a capability (interactive prompts when `CAPABILITY_NAME` is omitted or `--interactive` is set, or via flags such as `--transform-engine`, `--mart-name`, `--source-type`, `--source-name`, `--resource`, `--write-disposition`, `--primary-key`, `--no-primary-key`, `--schedule`, `--target-name`, `--from-mart`, `--destination`, `--format`, `--endpoint-env`, `--bi-title`, `--bi-port`, `--api-title`, `--api-port`). Supports `--install / --no-install`.
+- `dpf product capability remove PRODUCT [CAPABILITY_NAME]` — Remove a capability, prune orphaned `[MANAGED]` files (`--prune` by default), and preserve/report user-owned domain files.
 
 ---
 
-### `dpf mart`
+### `dpf product mart`
 
 Add or remove contracted transformation marts on an existing product.
 
-- `dpf mart add PRODUCT MART_NAME [--unique-key COL]... [--not-null COL]...` — Add a contracted mart (defaults to `id` for both keys when omitted).
-- `dpf mart remove PRODUCT MART_NAME` — Remove a mart (blocked atomically if referenced by `export`, downstream `consumes`, or required by `requireMartContracts`).
+- `dpf product mart add PRODUCT MART_NAME [--unique-key COL]... [--not-null COL]...` — Add a contracted mart (defaults to `id` for both keys when omitted).
+- `dpf product mart remove PRODUCT MART_NAME` — Remove a mart (blocked atomically if referenced by `export`, downstream `consumes`, or required by `requireMartContracts`).
 
 ---
 
-### `dpf consume`
+### `dpf product consume`
 
 Add or remove upstream `<domain>/<name>.<mart>` dependencies on a product.
 
-- `dpf consume add PRODUCT [REF]` — Add a `consumes` reference (discovers available upstream marts interactively when `REF` is omitted).
-- `dpf consume remove PRODUCT [REF]` — Remove a `consumes` reference (blocked if `bi` or `api` depends on it with no local marts).
+- `dpf product consume add PRODUCT [REF]` — Add a `consumes` reference (discovers available upstream marts interactively when `REF` is omitted).
+- `dpf product consume remove PRODUCT [REF]` — Remove a `consumes` reference (blocked if `bi` or `api` depends on it with no local marts).
 
 ---
 
-### `dpf source`
+### `dpf product source`
 
 Manage ingestion sources and resource tables on a product.
 
-- `dpf source add PRODUCT SOURCE_NAME [--type custom|verified] [--resource RES]... [--write-disposition merge|append|replace] [--primary-key KEY | --no-primary-key]` — Add an ingestion source (auto-promotes single `source` to `sources`).
-- `dpf source remove PRODUCT SOURCE_NAME` — Remove a source from a multi-source product.
-- `dpf source add-resource PRODUCT RESOURCE_NAME [--source SOURCE_NAME]` — Add a resource table to an ingestion source.
-- `dpf source remove-resource PRODUCT RESOURCE_NAME [--source SOURCE_NAME]` — Remove a resource table from an ingestion source.
+- `dpf product source add PRODUCT SOURCE_NAME [--type custom|verified] [--resource RES]... [--write-disposition merge|append|replace] [--primary-key KEY | --no-primary-key]` — Add an ingestion source (auto-promotes single `source` to `sources`).
+- `dpf product source remove PRODUCT SOURCE_NAME` — Remove a source from a multi-source product.
+- `dpf product source add-resource PRODUCT RESOURCE_NAME [--source SOURCE_NAME]` — Add a resource table to an ingestion source.
+- `dpf product source remove-resource PRODUCT RESOURCE_NAME [--source SOURCE_NAME]` — Remove a resource table from an ingestion source.
 
 ---
 
-### `dpf export-target`
+### `dpf product export-target`
 
 Manage export targets and reverse-ETL sinks on a product.
 
-- `dpf export-target add PRODUCT TARGET_NAME --from-mart MART [--destination ...] [--format ...] [--endpoint-env ENV]` — Add an export target.
-- `dpf export-target remove PRODUCT TARGET_NAME` — Remove an export target.
+- `dpf product export-target add PRODUCT TARGET_NAME --from-mart MART [--destination ...] [--format ...] [--endpoint-env ENV]` — Add an export target.
+- `dpf product export-target remove PRODUCT TARGET_NAME` — Remove an export target.
 
 ---
 
-### `dpf remove [PRODUCT]`
+### `dpf product eject PRODUCT`
+
+Disconnect `<domain>/<name>` (or specific managed files via `--file`) from `dpf sync` and `dpf check`. Without `--file`, strips `# DO NOT EDIT - Managed by dpf ...` / `-- DO NOT EDIT ...` headers under `products/<domain>/<name>/` and its per-product GitHub workflow, sets `managed: false` in `data-product.yaml`, and re-syncs the workspace. Supports `-o/--output` and `--json`.
+
+| Option | Default | Description |
+| :--- | :--- | :--- |
+| `--path PATH` | `.` | Monorepo root directory. |
+| `--file TEXT` | `()` | Opt out specific `[MANAGED]` file(s) relative to the product directory, adding them to `unmanagedFiles` and stripping their managed headers (repeatable). |
+
+---
+
+### `dpf product remove [PRODUCT]`
 
 Remove a data product from the monorepo after verifying no downstream products consume its marts. By default, unlinks `data-product.yaml` and prunes `[MANAGED]` files and workflows while preserving user-authored domain files.
 
@@ -129,56 +202,7 @@ Remove a data product from the monorepo after verifying no downstream products c
 
 ---
 
-### `dpf sync`
-
-Synthesize `[MANAGED]` files and create missing `[SCAFFOLD]` files across the monorepo (`ProductIR` -> `WorkspaceIR`). Supports `-o/--output` and `--json`.
-
-| Option | Default | Description |
-| :--- | :--- | :--- |
-| `--path PATH` | `.` | Monorepo root directory. |
-| `--dry-run` | `False` | Preview file actions (`create`, `update`, `unchanged`, `delete`) without writing. |
-| `--diff` | `False` | Display colorized unified diffs for changed files. |
-| `--prune` | `False` | Delete orphaned `[MANAGED]` files no longer declared in manifests. |
-| `--force` | `False` | Overwrite locally modified `[MANAGED]` files. |
-| `--install` | `False` | Run `uv sync` after syncing files (ignored with `--dry-run`). |
-
----
-
-### `dpf check`
-
-Validate manifests, platform policies, mart contracts, cross-product `consumes` references, and SHA-256 `[MANAGED]` file checksums. Supports `-o/--output` and `--json`.
-
-| Option | Default | Description |
-| :--- | :--- | :--- |
-| `--path PATH` | `.` | Monorepo root directory. |
-| `--diff` | `False` | Show unified diffs for drifted managed files. |
-| `--strict` | `False` | Treat orphaned managed files as validation errors (exit code `2`). |
-
----
-
-### `dpf status`
-
-Display a per-product summary table of owners, capabilities, managed/ejected mode, drift count, and policy violation count. Supports `--path`, `-o/--output`, and `--json`.
-
----
-
-### `dpf doctor`
-
-Verify local `python >= 3.12`, `uv`, `git`, and workspace `.venv` packages (`dlt`, `sqlmesh`, `dbt-core`, `duckdb`, `streamlit`, `fastapi`, `uvicorn` as required by discovered products). Supports `--path`, `-o/--output`, and `--json`.
-
----
-
-### `dpf info [PRODUCT]`
-
-Display `dpf` runtime version, workspace platform summary, plugins, or detailed metadata and local DuckDB state for a single `<domain>/<name>` product. Supports `--path`, `-o/--output`, and `--json`.
-
----
-
-### `dpf debug [PRODUCT]`
-
-Run categorized environment, git, workspace, and product diagnostics with automatic secret redaction. Supports `--path`, `-o/--output`, and `--json`.
-
----
+## Local Dev
 
 ### `dpf dev PRODUCT`
 
@@ -187,61 +211,41 @@ Run the local DuckDB development pipeline (`ingest` -> `capture-schema` -> `tran
 | Option | Default | Description |
 | :--- | :--- | :--- |
 | `--path PATH` | `.` | Monorepo root directory. |
-| `--skip-ingest` | `False` | Skip the `ingest/pipeline.py` step. |
-| `--skip-export` | `False` | Skip the `export/pipeline.py` step. |
+| `--ingest / --no-ingest` | `--ingest` | Run or skip the `ingest/pipeline.py` step. |
+| `--export / --no-export` | `--export` | Run or skip the `export/pipeline.py` step. |
 | `--capture-schema / --no-capture-schema` | `--capture-schema` | Snapshot DuckDB raw tables into `schemas/raw.yaml` and re-sync external models. |
+| `--capture-schema-only` | `False` | Only capture DuckDB `raw_<domain>_<name>` schemas into `schemas/raw.yaml` and re-sync. |
 | `--test-only` | `False` | Run transformation unit tests only. |
 | `--with-upstream` | `False` | Run upstream `consumes` products in topological order first. |
 | `--verbose` | `False` | Stream raw subprocess output directly. |
-| `--sync-deps / --no-sync-deps` | `--sync-deps` | Automatically run `uv sync` if `.venv` or required product packages are missing. |
+| `--install / --no-install` | `--install` | Automatically run `uv sync` if `.venv` or required product packages are missing. |
 
 ---
 
-### `dpf capture-schema PRODUCT`
+## Inspect & Diagnose
 
-Introspect DuckDB `raw_<domain>_<name>` tables in `local_data/warehouse.duckdb`, write `schemas/raw.yaml`, and re-run `dpf sync` to update `external_models.yaml` / `sources.yml`. Accepts `--path`.
+### `dpf status [PRODUCT]`
+
+Display workspace fleet status or detailed metadata and local state for a single `<domain>/<name>` product. Supports `--path`, `-o/--output`, and `--json`.
+
+- Without `PRODUCT`: shows workspace summary header (`platform`, `prodEngine`, `dpf` version, orphan count) and per-product fleet table (`Product`, `Owner`, `Capabilities`, `Mode`, `Drift`, `Policy`). Pass `--platform` / `--verbose` to include full `platform.yaml` defaults, providers, policies, and registered plugin summary.
+- With `PRODUCT`: shows detailed configuration, IR contracts/marts, dependencies, local DuckDB/raw-schema state, file counts, and health.
 
 ---
 
-### `dpf eject PRODUCT`
+### `dpf doctor [PRODUCT]`
 
-Disconnect `<domain>/<name>` (or specific managed files via `--file`) from `dpf sync` and `dpf check`. Without `--file`, strips `# DO NOT EDIT - Managed by dpf ...` / `-- DO NOT EDIT ...` headers under `products/<domain>/<name>/` and its per-product GitHub workflow, sets `managed: false` in `data-product.yaml`, and re-syncs the workspace.
+Verify local toolchain (`python >= 3.12`, `uv`, `git`, `.venv`, required workspace packages), workspace health, and optional single-product runtime state (`local_data/warehouse.duckdb`, `schemas/raw.yaml`, transform binary, `.dlt/secrets.toml`). Supports `--path`, `-o/--output`, and `--json`.
 
 | Option | Default | Description |
 | :--- | :--- | :--- |
 | `--path PATH` | `.` | Monorepo root directory. |
-| `--file TEXT` | `()` | Opt out specific `[MANAGED]` file(s) relative to the product directory, adding them to `unmanagedFiles` and stripping their managed headers (repeatable). |
+| `--scope` | `all` | Limit checks to `all`, `toolchain`, `workspace`, or `product` (requires `PRODUCT`). |
+| `--full / --verbose` | `False` | Include bug-report environment, git branch/commit/dirty state, and redacted `DPF_*` env vars. |
 
 ---
 
-### `dpf adopt TARGET_PATH`
-
-Inspect an existing dbt (`dbt_project.yml`) or SQLMesh (`config.yaml` + `models/`) project in place and scaffold a `managed: false` `data-product.yaml` manifest without generating CI, packaging, or orchestration files. Enables `dpf check`, `dpf lineage`, `dpf explore`, and `dpf affected` on brownfield repositories. Supports `-o/--output` and `--json`.
-
-| Option | Default | Description |
-| :--- | :--- | :--- |
-| `--path PATH` | auto-detect | Monorepo root containing `platform.yaml` (auto-detected from parent directories if omitted). |
-| `--domain TEXT` | inferred | Override inferred `<domain>` identifier. |
-| `--name TEXT` | inferred | Override inferred `<name>` identifier. |
-| `--owner TEXT` | `data-team@example.com` | Product owner written to `metadata.owner`. |
-| `--tag TEXT` | `adopted` | Metadata tag (repeatable). |
-| `--consume TEXT` | `()` | Upstream mart to consume (`<domain>/<name>.<mart>`, repeatable). |
-| `--force` | `False` | Overwrite an existing `data-product.yaml` in `TARGET_PATH`. |
-| `--dry-run` | `False` | Preview the generated manifest without writing to disk. |
-
----
-
-### `dpf affected`
-
-Compute `<domain>/<name>` products impacted by git diff or explicit `--changed-file` paths (including transitive downstream consumers). Supports `-o/--output` and `--json`.
-
-| Option | Default | Description |
-| :--- | :--- | :--- |
-| `--path PATH` | `.` | Monorepo root directory. |
-| `--base TEXT` | `origin/main` | Git base ref for `git diff --name-only <base>...HEAD`. |
-| `--changed-file TEXT` | `()` | Explicit changed file path(s) instead of running `git diff` (repeatable). |
-
----
+## Catalog & Lineage
 
 ### `dpf lineage [PRODUCT]`
 
@@ -263,9 +267,11 @@ Generate and optionally open or serve the self-contained interactive HTML catalo
 
 ---
 
+## CLI Maintenance
+
 ### `dpf plugins`
 
-List all active Pass 1 (`dpf.providers.*`) and Pass 2 (`dpf.workspace.providers`) plugins and their origin (`builtin` vs `entry_point:<dist>`). Supports `-o/--output` and `--json`.
+List all active Pass 1 (`dpf.providers.*`), Pass 2 (`dpf.workspace.providers`), and `dpf.policies` plugins and their origin (`builtin` vs `entry_point:<dist>`). Supports `-o/--output` and `--json`.
 
 ---
 

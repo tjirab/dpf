@@ -360,13 +360,13 @@ def test_brownfield_opt_out_and_adopt_end_to_end(tmp_path: Path, cli_runner: Cli
     cli = DpfCli(runner=cli_runner, repo=repo)
 
     # Dry-run previews without writing
-    dry_res = cli.run("adopt", "dbt_warehouse", "--dry-run", "--owner", "@data/core")
+    dry_res = cli.run("product", "adopt", "dbt_warehouse", "--dry-run", "--owner", "@data/core")
     assert "(dry-run)" in dry_res.output
     assert "managed: false" in dry_res.output
     assert not (dbt_dir / "data-product.yaml").exists()
 
     # Adopt dbt project in-place
-    adopt_dbt = cli.run_json("adopt", "dbt_warehouse", "--owner", "@data/core")
+    adopt_dbt = cli.run_json("product", "adopt", "dbt_warehouse", "--owner", "@data/core")
     assert adopt_dbt["ok"] is True
     assert adopt_dbt["managed"] is False
     assert adopt_dbt["provider"] == "dbt"
@@ -378,6 +378,7 @@ def test_brownfield_opt_out_and_adopt_end_to_end(tmp_path: Path, cli_runner: Cli
     adopt_sqlmesh = cli_runner.invoke(
         main,
         [
+            "product",
             "adopt",
             str(sqlmesh_dir),
             "--owner",
@@ -418,14 +419,14 @@ def test_brownfield_opt_out_and_adopt_end_to_end(tmp_path: Path, cli_runner: Cli
     affected_res = cli.run_json(
         "affected", "--changed-file", "dbt_warehouse/models/marts/orders.sql"
     )
-    assert affected_res == ["analytics/rev", "core/warehouse_dbt"]
+    assert affected_res["products"] == ["analytics/rev", "core/warehouse_dbt"]
 
     status_res = cli.run_json("status")
     assert {r["product"]: r["managed"] for r in status_res["products"]} == {
         "core/warehouse_dbt": False,
         "analytics/rev": False,
     }
-    info_res = cli.run_json("info", "core/warehouse_dbt")
+    info_res = cli.run_json("status", "core/warehouse_dbt")
     assert info_res["managed"] is False
     assert info_res["files"]["drift_count"] == 0
     assert [m["name"] for m in info_res["exposed_marts"]] == ["customers", "orders"]
@@ -456,16 +457,18 @@ def test_adopt_root_repo_and_cli_error_and_warning_paths(
         encoding="utf-8",
     )
     cli = DpfCli(runner=cli_runner, repo=root_repo)
-    cli.run("adopt", ".", "--owner", "@team/dbt")
+    cli.run("product", "adopt", ".", "--owner", "@team/dbt")
     assert cli.run_json("check")["ok"] is True
-    assert cli.run_json("affected", "--changed-file", "models/marts/orders.sql") == [
+    assert cli.run_json("affected", "--changed-file", "models/marts/orders.sql")["products"] == [
         "core/core_analytics"
     ]
 
     # Re-adopt without --force fails; with --force succeeds
-    dup_err = cli.run("adopt", ".", "--json", expect=EXIT_RUNTIME_ERROR)
+    dup_err = cli.run("product", "adopt", ".", "--json", expect=EXIT_RUNTIME_ERROR)
     assert json.loads(dup_err.output)["ok"] is False
-    force_res = cli.run_json("adopt", ".", "--force", "--domain", "finance", "--name", "core_fin")
+    force_res = cli.run_json(
+        "product", "adopt", ".", "--force", "--domain", "finance", "--name", "core_fin"
+    )
     assert force_res["product"] == "finance/core_fin"
 
     # Policy violation (e.g. disallowed transformation provider) exits with EXIT_VALIDATION_ERROR
@@ -483,7 +486,7 @@ def test_adopt_root_repo_and_cli_error_and_warning_paths(
     _write_dbt_project(strict_repo / "legacy_dbt", name="legacy_dbt")
     pol_res = cli_runner.invoke(
         main,
-        ["adopt", str(strict_repo / "legacy_dbt"), "--path", str(strict_repo), "--json"],
+        ["product", "adopt", str(strict_repo / "legacy_dbt"), "--path", str(strict_repo), "--json"],
     )
     assert pol_res.exit_code == EXIT_VALIDATION_ERROR
     assert json.loads(pol_res.output)["policy_violations"]
@@ -503,6 +506,7 @@ def test_adopt_root_repo_and_cli_error_and_warning_paths(
     warn_outside = cli_runner.invoke(
         main,
         [
+            "product",
             "adopt",
             "legacy_dbt",
             "--path",
@@ -522,6 +526,7 @@ def test_adopt_root_repo_and_cli_error_and_warning_paths(
     ext_res = cli_runner.invoke(
         main,
         [
+            "product",
             "adopt",
             str(external_dbt),
             "--path",
@@ -538,17 +543,32 @@ def test_adopt_root_repo_and_cli_error_and_warning_paths(
     standalone = tmp_path / "standalone_sqlmesh"
     _write_sqlmesh_project(standalone)
     monkeypatch.chdir(tmp_path)
-    standalone_res = cli_runner.invoke(main, ["adopt", str(standalone), "--owner", "@team/sqlmesh"])
+    standalone_res = cli_runner.invoke(
+        main, ["product", "adopt", str(standalone), "--owner", "@team/sqlmesh"]
+    )
     assert standalone_res.exit_code == 0, standalone_res.output
     assert "No platform.yaml found" in standalone_res.output
 
     # Missing dir and non-project error paths
-    missing_res = cli_runner.invoke(main, ["adopt", str(tmp_path / "does_not_exist"), "-o", "txt"])
+    missing_res = cli_runner.invoke(
+        main, ["product", "adopt", str(tmp_path / "does_not_exist"), "-o", "txt"]
+    )
     assert missing_res.exit_code == EXIT_RUNTIME_ERROR
     assert missing_res.output.startswith("ERROR\t")
 
     not_a_proj = tmp_path / "plain_dir"
     not_a_proj.mkdir()
-    bad_res = cli_runner.invoke(main, ["adopt", str(not_a_proj)])
+    bad_res = cli_runner.invoke(main, ["product", "adopt", str(not_a_proj)])
     assert bad_res.exit_code == EXIT_RUNTIME_ERROR
     assert "No dbt" in bad_res.output
+
+    # Invalid platform.yaml fails cleanly
+    bad_plat_dir = tmp_path / "bad_plat_adopt"
+    _write_dbt_project(bad_plat_dir / "proj", name="proj")
+    (bad_plat_dir / "platform.yaml").write_text("not: [valid: yaml", encoding="utf-8")
+    bad_plat_res = cli_runner.invoke(
+        main,
+        ["product", "adopt", str(bad_plat_dir / "proj"), "--path", str(bad_plat_dir), "--json"],
+    )
+    assert bad_plat_res.exit_code == EXIT_RUNTIME_ERROR
+    assert json.loads(bad_plat_res.output)["ok"] is False

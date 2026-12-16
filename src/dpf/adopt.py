@@ -1,4 +1,4 @@
-"""Brownfield project inspection and `dpf adopt` manifest scaffolding."""
+"""Brownfield project inspection and `dpf product adopt` manifest scaffolding."""
 
 from __future__ import annotations
 

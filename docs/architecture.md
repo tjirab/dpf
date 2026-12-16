@@ -7,7 +7,7 @@ Data Product Factory (`dpf`) is a **compile-time monorepo synthesizer and lifecy
 Rather than wrapping underlying tools in a custom runtime abstraction, `dpf` follows a **Projen-style synthesis model**:
 
 - **Compile, don't wrap:** `dpf` reads declarative YAML manifests (`platform.yaml` and `products/<domain>/<name>/data-product.yaml`) and compiles them into native `dlt` Python pipelines, `SQLMesh` or `dbt-core` configs/models/tests, `Streamlit` apps, `FastAPI` services, `uv` workspace manifests, and GitHub Actions workflows.
-- **Zero runtime lock-in:** Once synthesized, data products execute directly with standard `python`, `dlt`, `sqlmesh`, `dbt`, `streamlit`, and `uvicorn` CLIs. Any product can opt out permanently via `dpf eject <domain>/<name>`.
+- **Zero runtime lock-in:** Once synthesized, data products execute directly with standard `python`, `dlt`, `sqlmesh`, `dbt`, `streamlit`, and `uvicorn` CLIs. Any product can opt out permanently via `dpf product eject <domain>/<name>`.
 - **Two-persona separation:**
   - **Platform engineering** owns `platform.yaml` (target production engine, approved providers, governance policies, CI enforcement).
   - **Domain teams** own `products/<domain>/<name>/data-product.yaml`, custom ingestion extractors, SQL transformations, BI apps, and unit tests.
@@ -40,7 +40,7 @@ flowchart TB
     end
 
     subgraph Lifecycle["Local Dev & CI Lifecycle"]
-        Runner["runner.py<br/>dpf dev / capture-schema / doctor / eject"]
+        Runner["runner.py<br/>dpf dev / doctor / eject"]
         Affected["affected.py<br/>dpf affected (git diff)"]
     end
 
@@ -80,10 +80,10 @@ flowchart TB
 | `src/dpf/explorer.py` | Deterministic interactive catalog builder, `dpf lineage` graph queries, and `dpf explore` HTML/HTTP server. |
 | `src/dpf/templates/` | Jinja2 templates rendered with `StrictUndefined` via `render_template`. |
 | `src/dpf/synthesizer.py` | Idempotent sync planner, SHA-256 managed header rendering, drift verification, orphan detection, and `--prune` deletion. |
-| `src/dpf/runner.py` | Local DuckDB dev pipeline (`dpf dev`), schema introspection (`capture_raw_schemas`), toolchain checks (`dpf doctor`), and `eject_product`. |
-| `src/dpf/diagnostics.py` | Workspace/product inspection (`dpf info`) and categorized environment/workspace/product diagnostics (`dpf debug`). |
+| `src/dpf/runner.py` | Local DuckDB dev pipeline (`dpf dev`), schema introspection (`capture_raw_schemas`), toolchain checks (`collect_doctor_checks`), and `eject_product`. |
+| `src/dpf/diagnostics.py` | Workspace/product status inspection (`dpf status`) and categorized environment/workspace/product diagnostics (`dpf doctor`). |
 | `src/dpf/affected.py` | Git-diff impact analysis (`compute_affected_products`) for PR CI matrices. |
-| `src/dpf/cli.py` | Click CLI commands (`init`, `add`, `sync`, `check`, `status`, `doctor`, `info`, `debug`, `dev`, `capture-schema`, `eject`, `affected`, `lineage`, `explore`, `plugins`, `upgrade`, `completion`). |
+| `src/dpf/cli/` | Modular Click CLI package (`__init__.py`, `shared.py`, `core.py`, `product.py`, `dev.py`, `inspect.py`) exposing 13 grouped top-level commands. |
 | `src/dpf/ux.py` | Rich terminal tables/panels/diffs, interactive prompts, `table`/`json`/`txt` output formatting, and standardized exit codes. |
 
 ---
@@ -142,7 +142,7 @@ Discovered automatically by `discover_products(root)` via `products/*/*/data-pro
         ├── data-product.yaml                  # Domain-owned spec
         ├── pyproject.toml                     # [MANAGED] uv workspace member package
         ├── schemas/
-        │   └── raw.yaml                       # Captured DuckDB schema snapshot (from dpf dev / capture-schema)
+        │   └── raw.yaml                       # Captured DuckDB schema snapshot (from dpf dev)
         ├── .dlt/
         │   ├── config.toml                    # [MANAGED]
         │   └── secrets.toml.example           # [MANAGED] Tailored to prodEngine
@@ -344,9 +344,9 @@ sequenceDiagram
 
 ### Additional Lifecycle Operations
 
-- **`dpf capture-schema <domain>/<name>`**: Runs schema capture and workspace sync standalone.
-- **`dpf doctor`**: Checks Python `>= 3.12`, `uv`, `git`, workspace `.venv`, and installed `dlt`, `sqlmesh`, and `duckdb` packages.
-- **`dpf eject <domain>/<name>`**: Strips `# DO NOT EDIT - Managed by dpf ...` / `-- DO NOT EDIT ...` headers from all files under `products/<domain>/<name>/` and `.github/workflows/product-<domain>-<name>.yml`, sets `managed: false` in `data-product.yaml`, and re-syncs the workspace.
+- **`dpf dev <domain>/<name> --capture-schema-only`**: Runs schema capture (`schemas/raw.yaml`) and workspace sync standalone without running ingest/transform/export.
+- **`dpf doctor [<domain>/<name>]`**: Checks Python `>= 3.12`, `uv`, `git`, workspace `.venv`, installed packages, workspace health, and optional product runtime state (`--scope`, `--full`).
+- **`dpf product eject <domain>/<name> [--file <relpath>]`**: Strips `# DO NOT EDIT - Managed by dpf ...` / `-- DO NOT EDIT ...` headers from all files under `products/<domain>/<name>/` and `.github/workflows/product-<domain>-<name>.yml`, sets `managed: false` in `data-product.yaml`, and re-syncs the workspace (or opts out individual files via `--file`).
 
 ---
 
@@ -366,8 +366,33 @@ The synthesized `.github/workflows/dpf-check.yml` workflow ties governance and t
 
 ## 10. CLI Output Modes & Exit Codes
 
-Commands supporting `-o/--output [table|json|txt]` and `--json` (`sync`, `check`, `status`, `doctor`, `info`, `debug`, `affected`, `plugins`, `upgrade`) share standardized formatting and exit codes (`src/dpf/ux.py`):
+Commands supporting `-o/--output [table|json|txt]` and `--json` (`init`, `sync`, `check`, `affected`, `status`, `doctor`, `lineage`, `plugins`, `upgrade`, and all `dpf product` subcommands) share standardized formatting and exit codes (`src/dpf/ux.py`, `src/dpf/cli/shared.py`):
 
 - **`0` (`EXIT_OK`)**: Command succeeded with no policy, drift, or runtime errors.
-- **`1` (`EXIT_RUNTIME_ERROR`)**: Missing config/product, invalid YAML/path, `dpf dev` step failure, or failed `dpf doctor` / `dpf debug` check.
-- **`2` (`EXIT_VALIDATION_ERROR`)**: Policy violation, managed-file drift, or orphaned managed files under `dpf check --strict`.
+- **`1` (`EXIT_RUNTIME_ERROR`)**: Missing config/product, invalid YAML/path, `dpf dev` step failure, or toolchain/runtime failure in `dpf doctor`.
+- **`2` (`EXIT_VALIDATION_ERROR`)**: Policy violation, managed-file drift, orphaned managed files under `dpf check --strict`, or pure policy/drift failures in `dpf doctor`.
+
+---
+
+## 11. Locked Design Decisions & CLI Contract
+
+To prevent future features and refactors from drifting back toward overlapping commands, inconsistent flags, or leaky JSON shapes, the following decisions are locked and enforced in CI by `tests/test_cli_design_invariants.py` (do not alter them without explicit user/maintainer approval):
+
+1. **Streamlined 13-command top-level surface across 6 help sections (no deprecated aliases)**:
+   - `Core`: `init`, `sync`, `check`, `affected`
+   - `Product Lifecycle`: `product`
+   - `Local Dev`: `dev`
+   - `Inspect & Diagnose`: `status`, `doctor`
+   - `Catalog & Lineage`: `lineage`, `explore`
+   - `CLI Maintenance`: `plugins`, `upgrade`, `completion`
+2. **All product lifecycle mutations live strictly under `dpf product`**:
+   - Subcommands: `add`, `adopt`, `update`, `remove`, `eject`, `capability (add|remove)`, `mart (add|remove)`, `consume (add|remove)`, `source (add|remove|add-resource|remove-resource)`, `export-target (add|remove)`.
+   - `dpf product update` mutates only metadata (`--owner`, `--add-tag`, `--remove-tag`) and existing capability settings (`--schedule`, `--bi-title`, `--bi-port`, `--api-title`, `--api-port`) — never capability addition/removal or `consumes`.
+3. **Non-overlapping inspection & diagnostic scopes**:
+   - `dpf check` is the deterministic CI/contract validation gate (`2` on validation/drift failure).
+   - `dpf doctor [PRODUCT]` handles local toolchain, workspace, and product runtime diagnostics (`--scope [all|toolchain|workspace|product]`, `--full`/`--verbose`, uniform `{category, name, status, detail, hint}` checks).
+   - `dpf status [PRODUCT]` reports workspace fleet summary (`--platform`/`--verbose` for defaults, providers, policies, plugins) and single-product detailed metadata/state.
+4. **Uniform option, prompt, and JSON contracts**:
+   - Every workspace command uses `@with_path_option`; every CLI option has `help=`; pipeline booleans use paired `--flag/--no-flag` forms (no `--skip-*` or `--sync-deps`).
+   - Non-`table` output (`json`, `txt`) suppresses interactive prompts and emits structured errors via `emit_cli_error` (`{"ok": false, "error": ...}` or `ERROR\t...`) without raw tracebacks or Rich panels.
+   - All JSON responses are object envelopes containing `"ok": bool` and `"product"` as the canonical single-product identifier key.

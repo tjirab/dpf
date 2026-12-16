@@ -19,7 +19,10 @@ def test_drop_capability_warns_in_check_and_prunes_without_touching_user_code(
     runner = CliRunner()
     repo = tmp_path / "monorepo"
     assert runner.invoke(main, ["init", "acme", "--path", str(repo)]).exit_code == 0
-    assert runner.invoke(main, ["add", "billing/invoices", "--path", str(repo)]).exit_code == 0
+    assert (
+        runner.invoke(main, ["product", "add", "billing/invoices", "--path", str(repo)]).exit_code
+        == 0
+    )
 
     product_dir = repo / "products" / "billing" / "invoices"
     user_source = product_dir / "ingest" / "source.py"
@@ -147,8 +150,13 @@ def test_remove_product_and_disable_codeowners_prunes_workflows_and_codeowners(
     runner = CliRunner()
     repo = tmp_path / "monorepo"
     assert runner.invoke(main, ["init", "acme", "--path", str(repo)]).exit_code == 0
-    assert runner.invoke(main, ["add", "billing/invoices", "--path", str(repo)]).exit_code == 0
-    assert runner.invoke(main, ["add", "sales/orders", "--path", str(repo)]).exit_code == 0
+    assert (
+        runner.invoke(main, ["product", "add", "billing/invoices", "--path", str(repo)]).exit_code
+        == 0
+    )
+    assert (
+        runner.invoke(main, ["product", "add", "sales/orders", "--path", str(repo)]).exit_code == 0
+    )
 
     billing_wf = repo / ".github" / "workflows" / "product-billing-invoices.yml"
     sales_wf = repo / ".github" / "workflows" / "product-sales-orders.yml"
@@ -245,9 +253,12 @@ def test_eject_strips_workflow_header_and_prune_preserves_ejected_product(
     runner = CliRunner()
     repo = tmp_path / "monorepo"
     assert runner.invoke(main, ["init", "acme", "--path", str(repo)]).exit_code == 0
-    assert runner.invoke(main, ["add", "billing/invoices", "--path", str(repo)]).exit_code == 0
+    assert (
+        runner.invoke(main, ["product", "add", "billing/invoices", "--path", str(repo)]).exit_code
+        == 0
+    )
 
-    res_eject = runner.invoke(main, ["eject", "billing/invoices", "--path", str(repo)])
+    res_eject = runner.invoke(main, ["product", "eject", "billing/invoices", "--path", str(repo)])
     assert res_eject.exit_code == 0, res_eject.output
 
     workflow_file = repo / ".github" / "workflows" / "product-billing-invoices.yml"

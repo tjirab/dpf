@@ -17,10 +17,10 @@ Instead of wrapping data tools in a leaky runtime abstraction, `dpf` uses a **Pr
 
 ## Why Synthesize Instead of Wrap?
 
-- **Zero runtime lock-in:** Synthesized pipelines execute directly with standard `dlt`, `sqlmesh`, `dbt`, `streamlit`, and `uvicorn` CLIs. Any product can opt out permanently via `dpf eject <domain>/<name>`.
+- **Zero runtime lock-in:** Synthesized pipelines execute directly with standard `dlt`, `sqlmesh`, `dbt`, `streamlit`, and `uvicorn` CLIs. Any product can opt out permanently via `dpf product eject <domain>/<name>`.
 - **Two-persona separation:** Platform teams govern defaults, allow-lists, and CI in `platform.yaml`; domain teams focus on extractors, models, mart contracts, and consumption apps.
 - **Compile-time IR contracts:** A two-pass Intermediate Representation (`ProductIR` -> `WorkspaceIR`) wires ingestion, transformation, export, BI, API, Dagster, and catalog metadata without coupling providers to each other's file formats.
-- **Day-2+ lifecycle:** SHA-256 managed-file drift detection (`dpf check`), fleet-wide upgrades (`dpf sync`), DuckDB schema capture (`dpf dev` / `dpf capture-schema`), and transitive PR blast-radius detection (`dpf affected`).
+- **Day-2+ lifecycle:** SHA-256 managed-file drift detection (`dpf check`), fleet-wide upgrades (`dpf sync`), DuckDB schema capture (`dpf dev`), and transitive PR blast-radius detection (`dpf affected`).
 
 ---
 
@@ -37,7 +37,7 @@ Instead of wrapping data tools in a leaky runtime abstraction, `dpf` uses a **Pr
     dpf init acme-platform --prod-engine snowflake --transform-engine sqlmesh
 
     # 2. Add a data product (ingest + transform + export)
-    dpf add billing/invoices --owner team-billing@acme.com
+    dpf product add billing/invoices --owner team-billing@acme.com
 
     # 3. Install shared workspace deps & run the local DuckDB dev loop
     uv sync
@@ -58,7 +58,7 @@ Instead of wrapping data tools in a leaky runtime abstraction, `dpf` uses a **Pr
     dpf init acme-platform --prod-engine snowflake --transform-engine dbt
 
     # 2. Add a data product using dbt-core
-    dpf add billing/invoices --owner team-billing@acme.com --transform-engine dbt
+    dpf product add billing/invoices --owner team-billing@acme.com --transform-engine dbt
 
     # 3. Install shared workspace deps & run the local DuckDB dev loop
     uv sync
@@ -69,7 +69,7 @@ Instead of wrapping data tools in a leaky runtime abstraction, `dpf` uses a **Pr
     ```
 
 !!! tip "Interactive Onboarding"
-    Running `dpf init` or `dpf add` in an interactive terminal opens arrow-key menus for choosing your `prodEngine`, transformation engine (`sqlmesh`, `dbt`, or both), governance policies, and product capabilities. Pass `--non-interactive` in scripts and CI.
+    Running `dpf init` or `dpf product add` in an interactive terminal opens arrow-key menus for choosing your `prodEngine`, transformation engine (`sqlmesh`, `dbt`, or both), governance policies, and product capabilities. Pass `--non-interactive` in scripts and CI.
 
 ---
 
@@ -78,7 +78,7 @@ Instead of wrapping data tools in a leaky runtime abstraction, `dpf` uses a **Pr
 - [Quickstart](quickstart.md) — End-to-end walkthrough from installation to ejecting a standalone product.
 - [Workflows & Ownership](workflows.md) — `[MANAGED]` vs `[SCAFFOLD]` ownership matrix, capability glue flow, and Platform vs Domain workflows.
 - [Capabilities & Providers](providers/ingestion.md) — Detailed reference for `dlt` ingestion/export, `SQLMesh`, `dbt-core`, `Streamlit`, `FastAPI`, and Pass 2 workspace providers.
-- [CLI Reference](cli.md) — All 17 `dpf` commands, flags, output modes (`table`, `json`, `txt`), and exit codes.
+- [CLI Reference](cli.md) — All streamlined `dpf` commands, `dpf product` subcommands, output modes (`table`, `json`, `txt`), and exit codes.
 - [Manifest Configuration](configuration.md) — Complete field reference for `platform.yaml` and `data-product.yaml`.
 - [Architecture](architecture.md) — Two-pass compiler architecture, module map, drift detection, and CI integration.
 - [API Reference](api/models.md) — Auto-generated reference for `dpf.models`, `dpf.ir`, `dpf.engine`, `dpf.plugins`, `dpf.policy`, and `dpf.synthesizer`.

@@ -27,10 +27,18 @@ def test_cli_init_add_sync_check_idempotency_and_drift(tmp_path: Path) -> None:
     assert (repo / "pyproject.toml").is_file()
     assert (repo / ".github" / "workflows" / "dpf-check.yml").is_file()
 
-    # 2. dpf add
+    # 2. dpf product add
     res = runner.invoke(
         main,
-        ["add", "billing/invoices", "--path", str(repo), "--owner", "team-billing@acme.com"],
+        [
+            "product",
+            "add",
+            "billing/invoices",
+            "--path",
+            str(repo),
+            "--owner",
+            "team-billing@acme.com",
+        ],
     )
     assert res.exit_code == 0, res.output
 

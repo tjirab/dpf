@@ -16,7 +16,10 @@ def test_captured_raw_schema_wires_into_external_models_and_check_passes(tmp_pat
     runner = CliRunner()
     repo = tmp_path / "monorepo"
     assert runner.invoke(main, ["init", "acme", "--path", str(repo)]).exit_code == 0
-    assert runner.invoke(main, ["add", "billing/invoices", "--path", str(repo)]).exit_code == 0
+    assert (
+        runner.invoke(main, ["product", "add", "billing/invoices", "--path", str(repo)]).exit_code
+        == 0
+    )
 
     raw_schema_file = repo / "products" / "billing" / "invoices" / "schemas" / "raw.yaml"
     raw_schema_file.parent.mkdir(parents=True, exist_ok=True)
@@ -98,10 +101,15 @@ def test_eject_strips_headers_and_allows_custom_edits(tmp_path: Path) -> None:
     runner = CliRunner()
     repo = tmp_path / "monorepo"
     assert runner.invoke(main, ["init", "acme", "--path", str(repo)]).exit_code == 0
-    assert runner.invoke(main, ["add", "billing/invoices", "--path", str(repo)]).exit_code == 0
-    assert runner.invoke(main, ["add", "sales/orders", "--path", str(repo)]).exit_code == 0
+    assert (
+        runner.invoke(main, ["product", "add", "billing/invoices", "--path", str(repo)]).exit_code
+        == 0
+    )
+    assert (
+        runner.invoke(main, ["product", "add", "sales/orders", "--path", str(repo)]).exit_code == 0
+    )
 
-    res = runner.invoke(main, ["eject", "billing/invoices", "--path", str(repo)])
+    res = runner.invoke(main, ["product", "eject", "billing/invoices", "--path", str(repo)])
     assert res.exit_code == 0, res.output
 
     ejected_pipeline = repo / "products" / "billing" / "invoices" / "ingest" / "pipeline.py"
@@ -127,7 +135,10 @@ def test_run_product_dev_and_capture_schema_orchestration(
     runner = CliRunner()
     repo = tmp_path / "monorepo"
     assert runner.invoke(main, ["init", "acme", "--path", str(repo)]).exit_code == 0
-    assert runner.invoke(main, ["add", "billing/invoices", "--path", str(repo)]).exit_code == 0
+    assert (
+        runner.invoke(main, ["product", "add", "billing/invoices", "--path", str(repo)]).exit_code
+        == 0
+    )
 
     db_path = repo / "products" / "billing" / "invoices" / "local_data" / "warehouse.duckdb"
     calls: list[list[str]] = []

@@ -34,7 +34,7 @@ def test_plugins_lists_dbt_and_normalize_helper() -> None:
     runner = CliRunner()
     res = runner.invoke(main, ["plugins", "--json"])
     assert res.exit_code == 0, res.output
-    plugins = json.loads(res.output)
+    plugins = json.loads(res.output)["plugins"]
     assert any(
         p["group"] == "dpf.providers.transformation" and p["name"] == "dbt"
         for p in plugins
@@ -251,7 +251,7 @@ def test_init_onboarding_and_cli_flags_for_dbt(
     add_confirms = iter([True, True, True, False, False, False])
     monkeypatch.setattr("dpf.ux.Prompt.ask", lambda *a, **kw: next(add_prompts))
     monkeypatch.setattr("dpf.ux.Confirm.ask", lambda *a, **kw: next(add_confirms))
-    res_add = runner.invoke(main, ["add", "--interactive", "--path", str(repo_both)])
+    res_add = runner.invoke(main, ["product", "add", "--interactive", "--path", str(repo_both)])
     assert res_add.exit_code == 0, res_add.output
     dp_both = yaml.safe_load(
         (repo_both / "products" / "billing" / "invoices" / "data-product.yaml").read_text(
@@ -329,7 +329,7 @@ def test_dbt_end_to_end_synthesis_ci_dagster_doctor_and_runner(
 
     res_add = runner.invoke(
         main,
-        ["add", "billing/invoices", "--owner", "@acme/billing", "--path", str(repo)],
+        ["product", "add", "billing/invoices", "--owner", "@acme/billing", "--path", str(repo)],
     )
     assert res_add.exit_code == 0, res_add.output
 
@@ -337,6 +337,7 @@ def test_dbt_end_to_end_synthesis_ci_dagster_doctor_and_runner(
     res_bad = runner.invoke(
         main,
         [
+            "product",
             "add",
             "sales/orders",
             "--transform-engine",
@@ -421,7 +422,10 @@ def test_dbt_end_to_end_synthesis_ci_dagster_doctor_and_runner(
     assert "sqlmesh" not in check_names
 
     # Eject strips managed headers cleanly from dbt files
-    assert runner.invoke(main, ["eject", "billing/invoices", "--path", str(repo)]).exit_code == 0
+    assert (
+        runner.invoke(main, ["product", "eject", "billing/invoices", "--path", str(repo)]).exit_code
+        == 0
+    )
     schema_text = (prod_dir / "transform" / "models" / "marts" / "schema.yml").read_text(
         encoding="utf-8"
     )
@@ -518,11 +522,13 @@ def test_add_missing_platform_and_runner_edge_cases(
 ) -> None:
     from dpf.runner import _safe_env
 
-    # dpf add without platform.yaml raises cleanly
+    # dpf product add without platform.yaml raises cleanly
     runner = CliRunner()
     empty_repo = tmp_path / "empty_repo"
     empty_repo.mkdir()
-    res_missing = runner.invoke(main, ["add", "billing/invoices", "--path", str(empty_repo)])
+    res_missing = runner.invoke(
+        main, ["product", "add", "billing/invoices", "--path", str(empty_repo)]
+    )
     assert res_missing.exit_code != 0
 
     # _safe_env PermissionError fallback when checking ~/.dbt

@@ -64,7 +64,8 @@ class SyncConflictError(RuntimeError):
         paths = ", ".join(c.relative_path.as_posix() for c in self.conflicts)
         super().__init__(
             f"Refusing to overwrite {len(self.conflicts)} locally modified managed file(s) "
-            f"({paths}). Pass `--force` to overwrite or `dpf eject --file` to keep local edits."
+            f"({paths}). Pass `--force` to overwrite or "
+            "`dpf product eject <domain>/<name> --file <relpath>` to keep local edits."
         )
 
 

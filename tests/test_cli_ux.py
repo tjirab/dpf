@@ -31,21 +31,37 @@ from dpf.ux import (
 
 def test_should_prompt_logic(monkeypatch: pytest.MonkeyPatch) -> None:
     assert should_prompt(True, json_output=True) is False
+    assert should_prompt(True, output_format="txt") is False
+    assert should_prompt(True, output_format="json") is False
     assert should_prompt(True) is True
     assert should_prompt(False) is False
     monkeypatch.setattr("dpf.ux.sys.stdin.isatty", lambda: True)
     assert should_prompt(None) is True
+    assert should_prompt(None, output_format="txt") is False
 
 
 def test_interactive_init_and_add_prompts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     runner = CliRunner()
     repo = tmp_path / "monorepo"
 
-    # Non-interactive add without PRODUCT argument fails cleanly
+    # Non-interactive product add without PRODUCT argument fails cleanly
     assert runner.invoke(main, ["init", "acme", "--path", str(repo)]).exit_code == 0
-    missing_arg = runner.invoke(main, ["add", "--non-interactive", "--path", str(repo)])
+    missing_arg = runner.invoke(
+        main, ["product", "add", "--non-interactive", "--path", str(repo)]
+    )
     assert missing_arg.exit_code != 0
     assert "Missing argument" in missing_arg.output
+
+    # Explicit PRODUCT skips wizard unless --interactive is passed
+    monkeypatch.setattr(
+        "dpf.ux.Prompt.ask",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("Prompt should not run")),
+    )
+    monkeypatch.setattr("dpf.ux.sys.stdin.isatty", lambda: True)
+    res_skip = runner.invoke(
+        main, ["product", "add", "sales/orders", "--no-install", "--path", str(repo)]
+    )
+    assert res_skip.exit_code == 0, res_skip.output
 
     # Interactive init in fresh directory
     repo2 = tmp_path / "interactive_repo"
@@ -69,7 +85,7 @@ def test_interactive_init_and_add_prompts(tmp_path: Path, monkeypatch: pytest.Mo
     assert plat["providers"]["transformation"] == {"allowed": ["sqlmesh"], "default": "sqlmesh"}
     assert plat["policies"]["generateCodeowners"] is False
 
-    # Interactive add with verified source
+    # Interactive product add with verified source
     add_prompts = iter(
         [
             "billing/invoices",
@@ -87,7 +103,7 @@ def test_interactive_init_and_add_prompts(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.setattr("dpf.ux.Prompt.ask", lambda *a, **kw: next(add_prompts))
     monkeypatch.setattr("dpf.ux.Confirm.ask", lambda *a, **kw: next(add_confirms))
 
-    res_add = runner.invoke(main, ["add", "--interactive", "--path", str(repo2)])
+    res_add = runner.invoke(main, ["product", "add", "--interactive", "--path", str(repo2)])
     assert res_add.exit_code == 0, res_add.output
     dp = yaml.safe_load(
         (repo2 / "products" / "billing" / "invoices" / "data-product.yaml").read_text(
@@ -123,9 +139,17 @@ def test_diff_and_json_outputs_across_sync_check_and_status(tmp_path: Path) -> N
     assert res_missing_status_txt.output.startswith("ERROR\t")
 
     assert runner.invoke(main, ["init", "acme", "--path", str(repo)]).exit_code == 0
-    assert runner.invoke(main, ["add", "billing/invoices", "--path", str(repo)]).exit_code == 0
-    assert runner.invoke(main, ["add", "sales/orders", "--path", str(repo)]).exit_code == 0
-    assert runner.invoke(main, ["eject", "sales/orders", "--path", str(repo)]).exit_code == 0
+    assert (
+        runner.invoke(main, ["product", "add", "billing/invoices", "--path", str(repo)]).exit_code
+        == 0
+    )
+    assert (
+        runner.invoke(main, ["product", "add", "sales/orders", "--path", str(repo)]).exit_code == 0
+    )
+    assert (
+        runner.invoke(main, ["product", "eject", "sales/orders", "--path", str(repo)]).exit_code
+        == 0
+    )
 
     # Clean check --json, -o txt, and clean status table / txt
     clean_check = runner.invoke(main, ["check", "--json", "--path", str(repo)])
@@ -143,6 +167,7 @@ def test_diff_and_json_outputs_across_sync_check_and_status(tmp_path: Path) -> N
     clean_status_txt = runner.invoke(main, ["status", "-o", "txt", "--path", str(repo)])
     assert clean_status_txt.exit_code == 0
     assert "billing/invoices\t" in clean_status_txt.output
+    assert "ingest:dlt" in clean_status_txt.output
 
     # Introduce drift in billing/invoices
     managed_file = repo / "products" / "billing" / "invoices" / "ingest" / "pipeline.py"
@@ -232,7 +257,7 @@ def test_doctor_command_and_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
     res_fail_txt = runner.invoke(main, ["doctor", "-o", "txt", "--path", str(repo)])
     assert res_fail_txt.exit_code == EXIT_RUNTIME_ERROR
-    assert "FAIL\tworkspace .venv" in res_fail_txt.output
+    assert "FAIL\ttoolchain\tworkspace .venv" in res_fail_txt.output
 
     # Simulate valid .venv and installed packages + missing binary branch
     venv_py = repo / ".venv" / "bin" / "python"
@@ -271,7 +296,10 @@ def test_dev_step_progress_verbose_and_failure_panel(
     runner = CliRunner()
     repo = tmp_path / "monorepo"
     assert runner.invoke(main, ["init", "acme", "--path", str(repo)]).exit_code == 0
-    assert runner.invoke(main, ["add", "billing/invoices", "--path", str(repo)]).exit_code == 0
+    assert (
+        runner.invoke(main, ["product", "add", "billing/invoices", "--path", str(repo)]).exit_code
+        == 0
+    )
 
     venv_py = repo / ".venv" / "bin" / "python"
     venv_py.parent.mkdir(parents=True, exist_ok=True)
@@ -330,13 +358,17 @@ def test_plugins_and_affected_output_formats(tmp_path: Path) -> None:
 
     res_plugins = runner.invoke(main, ["plugins", "--json"])
     assert res_plugins.exit_code == 0, res_plugins.output
-    items = json.loads(res_plugins.output)
-    assert any(i["name"] == "codeowners" for i in items)
+    plugins_payload = json.loads(res_plugins.output)
+    assert plugins_payload["ok"] is True
+    assert any(i["name"] == "codeowners" for i in plugins_payload["plugins"])
 
     # affected table (empty + non-empty) and txt
     repo = tmp_path / "monorepo"
     assert runner.invoke(main, ["init", "acme", "--path", str(repo)]).exit_code == 0
-    assert runner.invoke(main, ["add", "billing/invoices", "--path", str(repo)]).exit_code == 0
+    assert (
+        runner.invoke(main, ["product", "add", "billing/invoices", "--path", str(repo)]).exit_code
+        == 0
+    )
 
     res_aff_empty = runner.invoke(
         main, ["affected", "--path", str(repo), "--changed-file", "README.md"]

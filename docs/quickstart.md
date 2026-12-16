@@ -48,14 +48,14 @@ This creates `platform.yaml` and runs an initial `dpf sync`, synthesizing:
 Create a `billing/invoices` data product with ingestion, transformation, and export:
 
 ```bash
-dpf add billing/invoices \
+dpf product add billing/invoices \
   --owner "@acme/billing-data" \
   --tag billing \
   --tag tier-1 \
   --non-interactive
 ```
 
-`dpf add` writes `products/billing/invoices/data-product.yaml` and immediately synthesizes all product-level `[MANAGED]` and `[SCAFFOLD]` files plus workspace-level CI and `pyproject.toml` updates.
+`dpf product add` writes `products/billing/invoices/data-product.yaml` and immediately synthesizes all product-level `[MANAGED]` and `[SCAFFOLD]` files plus workspace-level CI and `pyproject.toml` updates.
 
 ---
 
@@ -95,12 +95,12 @@ dpf explore --open
 
 ---
 
-## 6. Opt Out Anytime (`dpf eject`)
+## 6. Opt Out Anytime (`dpf product eject`)
 
 If a product ever needs custom structure outside `dpf` management, eject it cleanly:
 
 ```bash
-dpf eject billing/invoices
+dpf product eject billing/invoices
 ```
 
-`dpf eject` strips `# DO NOT EDIT - Managed by dpf ...` headers under `products/billing/invoices/` and its per-product workflow, sets `managed: false` in `data-product.yaml`, and re-syncs the workspace while keeping the product's `uv` workspace membership and `CODEOWNERS` entry intact.
+`dpf product eject` strips `# DO NOT EDIT - Managed by dpf ...` headers under `products/billing/invoices/` and its per-product workflow, sets `managed: false` in `data-product.yaml`, and re-syncs the workspace while keeping the product's `uv` workspace membership and `CODEOWNERS` entry intact.

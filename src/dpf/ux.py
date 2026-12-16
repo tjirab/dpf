@@ -21,11 +21,11 @@ if TYPE_CHECKING:
     from rich.console import Console, Group
     from rich.table import Table
 
-    from dpf.diagnostics import DebugReport
+    from dpf.diagnostics import DoctorReport
     from dpf.models import LoadedProduct, PlatformConfig
     from dpf.plugins import DiscoveredPlugin
-    from dpf.runner import DoctorCheck
-    from dpf.synthesizer import SyncAction
+    from dpf.policy import PolicyViolation
+    from dpf.synthesizer import DriftIssue, SyncAction
 
 EXIT_OK = 0
 EXIT_RUNTIME_ERROR = 1
@@ -122,9 +122,14 @@ def emit_txt(rows: list[list[str]]) -> None:
         click.echo("\t".join(row))
 
 
-def should_prompt(interactive: bool | None, *, json_output: bool = False) -> bool:
+def should_prompt(
+    interactive: bool | None,
+    *,
+    output_format: OutputFormat = "table",
+    json_output: bool = False,
+) -> bool:
     """Return True when interactive guided prompts should run."""
-    if json_output:
+    if json_output or output_format != "table":
         return False
     if interactive is not None:
         return interactive
@@ -171,9 +176,26 @@ def _make_table(title: str, columns: list[tuple[str, bool]]) -> Table:
 
 
 def render_status_table(
-    console: Console, platform_name: str, prod_engine: str, rows: list[dict[str, Any]]
+    console: Console,
+    platform_name: str,
+    prod_engine: str,
+    rows: list[dict[str, Any]],
+    *,
+    dpf_version: str | None = None,
+    orphan_count: int = 0,
 ) -> None:
-    """Render a summary table of all data products in the monorepo."""
+    """Render workspace summary header and per-product fleet table."""
+    from dpf import __version__
+
+    ver = dpf_version or __version__
+    orphan_str = (
+        f"[yellow]{orphan_count}[/yellow]" if orphan_count else "[green]0[/green]"
+    )
+    console.print(
+        f"[bold cyan]{platform_name}[/bold cyan] "
+        f"[dim](prodEngine={prod_engine}, dpf=v{ver}, products={len(rows)},[/dim] "
+        f"orphans={orphan_str}[dim])[/dim]"
+    )
     table = _make_table(
         f"dpf status — {platform_name} (prodEngine={prod_engine})",
         [
@@ -206,54 +228,25 @@ def render_status_table(
     console.print(table)
 
 
-def render_doctor_table(console: Console, checks: list[DoctorCheck]) -> None:
-    """Render `dpf doctor` check results as a Rich table."""
-    table = _make_table(
-        "dpf doctor",
-        [("Check", True), ("Status", True), ("Detail", False), ("Hint", False)],
+def render_platform_details(console: Console, info: dict[str, Any]) -> None:
+    """Render `dpf status --platform` settings, policies, and plugin summary."""
+    ws_table = _make_table(
+        f"dpf status — platform ({info['platform']})",
+        [("Setting", True), ("Value", False)],
     )
-    for chk in checks:
-        status = "[green]OK[/green]" if chk.ok else "[red]FAIL[/red]"
-        table.add_row(chk.name, status, chk.detail, chk.hint)
-    console.print(table)
-
-
-def render_workspace_info(console: Console, info: dict[str, Any]) -> None:
-    """Render `dpf info` environment and platform configuration tables."""
-    env = info["environment"]
-    env_table = _make_table("dpf info — environment", [("Property", True), ("Value", False)])
-    venv_status = "[green]present[/green]" if env["venv_exists"] else "[yellow]missing[/yellow]"
-    env_table.add_row("dpf version", env["dpf_version"])
-    env_table.add_row("Install mode", f"{env['install_mode']} ({env['install_source']})")
-    env_table.add_row("dpf binary", env["dpf_executable"])
-    env_table.add_row("Python", f"{env['python_version']} ({env['python_executable']})")
-    env_table.add_row("OS", env["os"])
-    env_table.add_row("Workspace root", env["workspace_root"])
-    env_table.add_row("Workspace .venv", f"{venv_status} ({env['venv_path']})")
-    console.print(env_table)
-
-    ws = info["workspace"]
-    if not ws["initialized"]:
-        console.print(
-            f"[dim]No platform.yaml found in {ws['root']} "
-            "(run `dpf init` to initialize a workspace).[/dim]"
-        )
-        return
-
-    ws_table = _make_table(f"dpf info — {ws['name']}", [("Setting", True), ("Value", False)])
-    ws_table.add_row("API version", ws["api_version"])
-    ws_table.add_row("Production engine", ws["defaults"]["prod_engine"])
-    ws_table.add_row("Local engine", ws["defaults"]["local_engine"])
-    ws_table.add_row("Python default", ws["defaults"]["python"])
-    ws_table.add_row("Package manager", ws["defaults"]["package_manager"])
-    ws_table.add_row("dpfVersion", ws["defaults"]["dpf_version"] or "none")
-    ws_table.add_row("Products dir", ws["defaults"]["products_dir"])
+    ws_table.add_row("API version", info["api_version"])
+    ws_table.add_row("Production engine", info["defaults"]["prod_engine"])
+    ws_table.add_row("Local engine", info["defaults"]["local_engine"])
+    ws_table.add_row("Python default", info["defaults"]["python"])
+    ws_table.add_row("Package manager", info["defaults"]["package_manager"])
+    ws_table.add_row("dpfVersion", info["defaults"]["dpf_version"] or "none")
+    ws_table.add_row("Products dir", info["defaults"]["products_dir"])
     for cap in ("ingestion", "transformation", "export", "bi", "api"):
-        cfg = ws["providers"][cap]
+        cfg = info["providers"][cap]
         ws_table.add_row(
             f"Provider ({cap})", f"{cfg['default']} (allowed: {', '.join(cfg['allowed'])})"
         )
-    pol = ws["policies"]
+    pol = info["policies"]
     enabled_policies = [
         key
         for key in (
@@ -288,7 +281,7 @@ def render_workspace_info(console: Console, info: dict[str, Any]) -> None:
             f"allowed_export_destinations={','.join(pol['allowed_export_destinations'])}"
         )
     ws_table.add_row("Policies", ", ".join(enabled_policies) or "none")
-    counts = ws["product_counts"]
+    counts = info["product_counts"]
     ws_table.add_row(
         "Products",
         f"{counts['total']} total ({counts['managed']} managed, {counts['ejected']} ejected)",
@@ -297,9 +290,9 @@ def render_workspace_info(console: Console, info: dict[str, Any]) -> None:
     console.print(ws_table)
 
 
-def render_product_info(console: Console, info: dict[str, Any]) -> None:
-    """Render `dpf info <domain>/<name>` product metadata and IR details."""
-    table = _make_table(f"dpf info — {info['product']}", [("Field", True), ("Value", False)])
+def render_product_status(console: Console, info: dict[str, Any]) -> None:
+    """Render `dpf status <domain>/<name>` product metadata, IR contracts, and local state."""
+    table = _make_table(f"dpf status — {info['product']}", [("Field", True), ("Value", False)])
     mode_str = "[green]managed[/green]" if info["managed"] else "[yellow]ejected[/yellow]"
     caps = info["capabilities"]
     cap_parts: list[str] = []
@@ -358,33 +351,40 @@ def render_product_info(console: Console, info: dict[str, Any]) -> None:
     console.print(table)
 
 
-def render_debug_report(console: Console, report: DebugReport) -> None:
-    """Render `dpf debug` environment panel and categorized diagnostics table."""
+def render_doctor_report(
+    console: Console, report: DoctorReport, *, full: bool = False
+) -> None:
+    """Render `dpf doctor` diagnostics table and optional bug-report environment panel."""
     from rich.markup import escape
     from rich.panel import Panel
 
-    env = report.environment
-    git = report.git
-    if git["available"]:
-        dirty_label = "clean" if not git["dirty"] else f"{git['dirty_files']} dirty"
-        git_str = f"{git['branch']}@{git['commit'] or 'unborn'} ({dirty_label})"
-    else:
-        git_str = "not a git repository"
-    env_var_str = ", ".join(f"{k}={v}" for k, v in report.env_vars.items()) or "none"
+    if full:
+        env = report.environment
+        git = report.git
+        if git["available"]:
+            dirty_label = "clean" if not git["dirty"] else f"{git['dirty_files']} dirty"
+            git_str = f"{git['branch']}@{git['commit'] or 'unborn'} ({dirty_label})"
+        else:
+            git_str = "not a git repository"
+        env_var_str = ", ".join(f"{k}={v}" for k, v in report.env_vars.items()) or "none"
 
-    body = (
-        f"[bold]dpf:[/bold] {escape(env['dpf_version'])} ({escape(env['install_mode'])})\n"
-        f"[bold]Python:[/bold] {escape(env['python_version'])} "
-        f"({escape(env['python_executable'])})\n"
-        f"[bold]OS:[/bold] {escape(env['os'])}\n"
-        f"[bold]Workspace:[/bold] {escape(env['workspace_root'])}\n"
-        f"[bold]Git:[/bold] {escape(git_str)}\n"
-        f"[bold]DPF_* env:[/bold] {escape(env_var_str)}"
-    )
-    console.print(Panel(body, title="dpf debug — environment", border_style="cyan", expand=False))
+        body = (
+            f"[bold]dpf:[/bold] {escape(env['dpf_version'])} "
+            f"({escape(env['install_mode'])}, {escape(env['install_source'])})\n"
+            f"[bold]dpf binary:[/bold] {escape(env['dpf_executable'])}\n"
+            f"[bold]Python:[/bold] {escape(env['python_version'])} "
+            f"({escape(env['python_executable'])})\n"
+            f"[bold]OS:[/bold] {escape(env['os'])}\n"
+            f"[bold]Workspace:[/bold] {escape(env['workspace_root'])}\n"
+            f"[bold]Git:[/bold] {escape(git_str)}\n"
+            f"[bold]DPF_* env:[/bold] {escape(env_var_str)}"
+        )
+        console.print(
+            Panel(body, title="dpf doctor — environment", border_style="cyan", expand=False)
+        )
 
     table = _make_table(
-        "dpf debug — diagnostics",
+        "dpf doctor — diagnostics",
         [
             ("Category", True),
             ("Check", True),
@@ -532,16 +532,24 @@ def render_sync_table(console: Console, actions: list[SyncAction], *, dry_run: b
 
 
 def build_status_rows(
-    root: Path, platform: PlatformConfig, products: list[LoadedProduct]
+    root: Path,
+    platform: PlatformConfig,
+    products: list[LoadedProduct],
+    *,
+    violations: list[PolicyViolation] | None = None,
+    drift_issues: list[DriftIssue] | None = None,
 ) -> list[dict[str, Any]]:
     """Collect per-product capability, drift, and policy summaries."""
-    from dpf.engine import resolve_workspace
-    from dpf.policy import validate_workspace
-    from dpf.synthesizer import check_managed_drift
+    if violations is None:
+        from dpf.policy import validate_workspace
 
-    violations = validate_workspace(platform, products)
-    _, specs = resolve_workspace(platform, products, root=root)
-    drift_issues = check_managed_drift(root, specs)
+        violations = validate_workspace(platform, products)
+    if drift_issues is None:
+        from dpf.engine import resolve_workspace
+        from dpf.synthesizer import check_managed_drift
+
+        _, specs = resolve_workspace(platform, products, root=root)
+        drift_issues = check_managed_drift(root, specs)
 
     rows: list[dict[str, Any]] = []
     for item in products:
@@ -872,7 +880,7 @@ def render_init_next_steps(
         f"[bold]Production engine:[/bold] {prod_engine}\n"
         f"[bold]Transformation engine:[/bold] {default_transform} (allowed: {allowed_str})\n\n"
         "[bold]Next steps:[/bold]\n"
-        "  1. [cyan]dpf add billing/invoices --install[/cyan] "
+        "  1. [cyan]dpf product add billing/invoices --install[/cyan] "
         "— create your first product & sync deps\n"
         "  2. [cyan]dpf dev billing/invoices[/cyan]           "
         "— run local DuckDB ingest -> transform -> export\n"
@@ -944,7 +952,7 @@ def prompt_init_options(
                 SelectOption(
                     t,
                     t,
-                    "Default engine used when `dpf add` omits --transform-engine",
+                    "Default engine used when `dpf product add` omits --transform-engine",
                 )
                 for t in selected_transforms
             ],
@@ -1035,7 +1043,7 @@ def prompt_add_options(
     allowed_transforms: list[str] | None = None,
     default_transform: str = "sqlmesh",
 ) -> dict[str, Any]:
-    """Interactively prompt for `dpf add` configuration."""
+    """Interactively prompt for `dpf product add` configuration."""
     chosen_product = product or ""
     while not _PRODUCT_ARG_RE.match(chosen_product):
         chosen_product = _prompt_cls().ask(
@@ -1239,66 +1247,47 @@ def prompt_capability_config(
 
 def prompt_update_options(
     product: LoadedProduct,
-    platform: PlatformConfig,
-    available_consumes: list[str],
     *,
     console: Console | None = None,
 ) -> dict[str, Any]:
-    """Interactively prompt for day-2 updates to an existing data product."""
-    out = console or _default_console()
+    """Interactively prompt for metadata and existing capability settings on a product."""
+    _ = console
     dp = product.manifest
 
     owner = _prompt_cls().ask("Owner (email or @team)", default=dp.metadata.owner)
     raw_tags = _prompt_cls().ask("Tags (comma-separated)", default=",".join(dp.metadata.tags))
     set_tags = [t.strip() for t in raw_tags.split(",") if t.strip()]
 
-    cap_order = ("ingestion", "transformation", "export", "bi", "api")
-    current_caps = [cap for cap in cap_order if getattr(dp.capabilities, cap) is not None]
-    chosen_caps = select_many(
-        "Enabled capabilities",
-        [SelectOption(cap, cap, checked=(cap in current_caps)) for cap in cap_order],
-        defaults=current_caps,
-        min_selected=1,
-        console=out,
-    )
-
-    existing_marts = (
-        [m.name for m in dp.capabilities.transformation.marts]
-        if dp.capabilities.transformation
-        else []
-    )
-    add_capabilities: dict[str, dict[str, Any]] = {}
-    remove_capabilities = [cap for cap in current_caps if cap not in chosen_caps]
-    for cap in chosen_caps:
-        if cap not in current_caps:
-            cfg = prompt_capability_config(
-                cap,
-                product_id=dp.qualified_id,
-                platform=platform,
-                existing_marts=existing_marts,
-                console=out,
-            )
-            add_capabilities[cap] = cfg
-            if cap == "transformation":
-                existing_marts = [m["name"] for m in cfg["marts"]]
-
-    chosen_consumes = list(dp.consumes)
-    if available_consumes:
-        chosen_consumes = select_many(
-            "Consumed upstream marts",
-            [
-                SelectOption(ref, ref, checked=(ref in dp.consumes))
-                for ref in available_consumes
-            ],
-            defaults=list(dp.consumes),
-            min_selected=0,
-            console=out,
+    cap_updates: dict[str, dict[str, Any]] = {}
+    if dp.capabilities.ingestion is not None:
+        sched_raw = _prompt_cls().ask(
+            "Ingestion cron schedule (blank for none)",
+            default=dp.capabilities.ingestion.schedule or "",
         )
+        cap_updates["ingestion"] = {"schedule": sched_raw.strip() or None}
+
+    if dp.capabilities.bi is not None:
+        bi_title = _prompt_cls().ask(
+            "BI dashboard title (blank for default)",
+            default=dp.capabilities.bi.title or "",
+        )
+        bi_port = int(
+            _prompt_cls().ask("BI port", default=str(dp.capabilities.bi.port))
+        )
+        cap_updates["bi"] = {"title": bi_title.strip() or None, "port": bi_port}
+
+    if dp.capabilities.api is not None:
+        api_title = _prompt_cls().ask(
+            "API title (blank for default)",
+            default=dp.capabilities.api.title or "",
+        )
+        api_port = int(
+            _prompt_cls().ask("API port", default=str(dp.capabilities.api.port))
+        )
+        cap_updates["api"] = {"title": api_title.strip() or None, "port": api_port}
 
     return {
         "owner": owner,
         "set_tags": set_tags,
-        "add_capabilities": add_capabilities,
-        "remove_capabilities": remove_capabilities,
-        "set_consumes": chosen_consumes,
+        "capability_updates": cap_updates,
     }

@@ -28,7 +28,7 @@ jobs:
       - name: Detect affected data products
         id: affected
         run: |
-          PRODUCTS=$(uv run dpf affected --json)
+          PRODUCTS=$(uv run dpf affected --json | uv run python -c "import json, sys; print(json.dumps(json.load(sys.stdin)['products']))")
           echo "products=$PRODUCTS" >> "$GITHUB_OUTPUT"
       - name: Lint and run tests
         run: |

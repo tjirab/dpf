@@ -462,7 +462,7 @@ def add_capability(
     if caps.get(capability) is not None:
         raise LifecycleError(
             f"Capability '{capability}' is already enabled on '{product_id}'.",
-            hint=f"Use `dpf update {product_id}` or a sub-resource command to modify it.",
+            hint=f"Use `dpf product update {product_id}` or a sub-resource command to modify it.",
         )
 
     caps[capability] = config_dict
@@ -528,7 +528,7 @@ def add_mart(
     if transform is None:
         raise LifecycleError(
             f"Product '{product_id}' does not have a transformation capability.",
-            hint=f"Run `dpf capability add {product_id} transformation` first.",
+            hint=f"Run `dpf product capability add {product_id} transformation` first.",
         )
 
     marts = transform.setdefault("marts", [])
@@ -685,7 +685,7 @@ def add_ingestion_source(
     if ing is None:
         raise LifecycleError(
             f"Product '{product_id}' does not have an ingestion capability.",
-            hint=f"Run `dpf capability add {product_id} ingestion` first.",
+            hint=f"Run `dpf product capability add {product_id} ingestion` first.",
         )
 
     existing = _list_ingestion_sources(ing)
@@ -739,7 +739,7 @@ def remove_ingestion_source(
     if len(existing) <= 1:
         raise LifecycleError(
             f"Cannot remove the last ingestion source '{source_name}'.",
-            hint=f"Use `dpf capability remove {product_id} ingestion` to remove ingestion.",
+            hint=f"Use `dpf product capability remove {product_id} ingestion` to remove ingestion.",
         )
 
     sources_seq = ing["sources"]
@@ -783,7 +783,7 @@ def add_ingestion_resource(
     if ing is None:
         raise LifecycleError(
             f"Product '{product_id}' does not have an ingestion capability.",
-            hint=f"Run `dpf capability add {product_id} ingestion` first.",
+            hint=f"Run `dpf product capability add {product_id} ingestion` first.",
         )
 
     sources = _list_ingestion_sources(ing)
@@ -849,7 +849,8 @@ def remove_ingestion_resource(
         raise LifecycleError(
             f"Cannot remove the last resource '{resource_name}' from source '{target['name']}'.",
             hint=(
-                f"Remove the source (`dpf source remove {product_id} {target['name']}`) or "
+                f"Remove the source (`dpf product source remove {product_id} {target['name']}`) "
+                "or "
                 "the ingestion capability instead."
             ),
         )
@@ -890,7 +891,7 @@ def add_export_target(
     if export is None:
         raise LifecycleError(
             f"Product '{product_id}' does not have an export capability.",
-            hint=f"Run `dpf capability add {product_id} export` first.",
+            hint=f"Run `dpf product capability add {product_id} export` first.",
         )
 
     targets = export.setdefault("targets", [])
@@ -938,7 +939,7 @@ def remove_export_target(
     if len(targets) <= 1:
         raise LifecycleError(
             f"Cannot remove the last export target '{target_name}'.",
-            hint=f"Use `dpf capability remove {product_id} export` to remove export.",
+            hint=f"Use `dpf product capability remove {product_id} export` to remove export.",
         )
 
     del targets[idx]
@@ -1126,7 +1127,10 @@ def remove_product(
     if delete_files and resolved_root not in resolved_product_dir.parents:
         raise LifecycleError(
             f"Cannot delete files for '{product_id}' because it resides at the repository root",
-            hint="Re-run `dpf remove` without `--delete-files` to remove only `data-product.yaml`.",
+            hint=(
+                "Re-run `dpf product remove` without `--delete-files` "
+                "to remove only `data-product.yaml`."
+            ),
         )
 
     manifest_rel = item.path / "data-product.yaml"

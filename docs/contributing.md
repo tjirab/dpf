@@ -51,6 +51,7 @@ make docs-build
 - **Strict validation models:** Manifest schemas in `src/dpf/models.py` use `_StrictModel` (`extra="forbid"`, `populate_by_name=True`).
 - **Strict template rendering:** Jinja2 templates in `src/dpf/templates/` render with `StrictUndefined` via `dpf.templates.render_template`.
 - **Two-pass separation:** Keep Pass 1 product resolution (`ProductCapabilityProvider`) decoupled from Pass 2 horizontal synthesis (`WorkspaceCapabilityProvider`).
+- **Design-drift guardrails:** Future features and refactors must preserve the locked CLI taxonomy, `dpf product` grouping, `check`/`doctor`/`status` boundaries, and JSON/flag contracts documented in `AGENTS.md` and [Architecture](architecture.md#11-locked-design-decisions-cli-contract) (enforced by `tests/test_cli_design_invariants.py`) unless explicitly approved/requested.
 - **Strict docs build:** Always run `make docs-build` (`mkdocs build --strict`) before opening a PR when editing documentation, docstrings, or `mkdocs.yml`.
 
 ### Testing Guidelines

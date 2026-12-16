@@ -39,8 +39,8 @@ class DpfCli:
         return json.loads(result.output)
 
     def add(self, product: str = "billing/invoices", *args: str) -> Path:
-        """Add a data product via `dpf add` and return its product directory."""
-        self.run("add", product, *args)
+        """Add a data product via `dpf product add` and return its product directory."""
+        self.run("product", "add", product, *args)
         domain, name = product.split("/", 1)
         return self.repo / "products" / domain / name
 

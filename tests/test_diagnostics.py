@@ -10,7 +10,7 @@ from click.testing import CliRunner
 
 from dpf.cli import main
 from dpf.diagnostics import (
-    collect_debug_report,
+    collect_doctor_report,
     collect_environment_info,
     collect_git_info,
     collect_product_info,
@@ -18,7 +18,7 @@ from dpf.diagnostics import (
     collect_workspace_info,
 )
 from dpf.runner import DoctorCheck
-from dpf.ux import EXIT_RUNTIME_ERROR
+from dpf.ux import EXIT_RUNTIME_ERROR, EXIT_VALIDATION_ERROR
 
 
 def _init_git_repo(repo: Path, *, commit: bool = True) -> None:
@@ -138,31 +138,27 @@ def test_collect_git_info_states(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert collect_git_info(committed) == {"available": False}
 
 
-def test_cli_info_workspace_and_errors(tmp_path: Path) -> None:
+def test_cli_status_workspace_platform_and_errors(tmp_path: Path) -> None:
     runner = CliRunner()
     empty_dir = tmp_path / "empty"
     empty_dir.mkdir()
 
-    # Uninitialized workspace in table, json, txt
-    res_tbl = runner.invoke(main, ["info", "--path", str(empty_dir)])
-    assert res_tbl.exit_code == 0, res_tbl.output
-    assert "No platform.yaml found" in res_tbl.output
-
-    res_json = runner.invoke(main, ["info", "--json", "--path", str(empty_dir)])
-    assert res_json.exit_code == 0
-    payload = json.loads(res_json.output)
-    assert payload["workspace"]["initialized"] is False
-
-    res_txt = runner.invoke(main, ["info", "-o", "txt", "--path", str(empty_dir)])
-    assert res_txt.exit_code == 0
-    assert "workspace\tuninitialized" in res_txt.output
+    assert collect_workspace_info(empty_dir)["workspace"]["initialized"] is False
 
     # Initialized workspace with policies + managed + ejected products
     repo = tmp_path / "monorepo"
     assert runner.invoke(main, ["init", "acme", "--path", str(repo)]).exit_code == 0
-    assert runner.invoke(main, ["add", "billing/invoices", "--path", str(repo)]).exit_code == 0
-    assert runner.invoke(main, ["add", "sales/orders", "--path", str(repo)]).exit_code == 0
-    assert runner.invoke(main, ["eject", "sales/orders", "--path", str(repo)]).exit_code == 0
+    assert (
+        runner.invoke(main, ["product", "add", "billing/invoices", "--path", str(repo)]).exit_code
+        == 0
+    )
+    assert (
+        runner.invoke(main, ["product", "add", "sales/orders", "--path", str(repo)]).exit_code == 0
+    )
+    assert (
+        runner.invoke(main, ["product", "eject", "sales/orders", "--path", str(repo)]).exit_code
+        == 0
+    )
 
     plat_path = repo / "platform.yaml"
     plat = yaml.safe_load(plat_path.read_text(encoding="utf-8"))
@@ -170,46 +166,67 @@ def test_cli_info_workspace_and_errors(tmp_path: Path) -> None:
     plat["defaults"]["dpfVersion"] = ">=0.1.0"
     plat_path.write_text(yaml.safe_dump(plat, sort_keys=False), encoding="utf-8")
 
-    ws_tbl = runner.invoke(main, ["info", "--path", str(repo)])
+    ws_tbl = runner.invoke(main, ["status", "--platform", "--path", str(repo)])
     assert ws_tbl.exit_code == 0, ws_tbl.output
-    assert "dpf info — acme" in ws_tbl.output
+    assert "dpf status — acme" in ws_tbl.output
+    assert "dpf status — platform (acme)" in ws_tbl.output
     assert "allowed_export_destinations=filesystem,s3" in ws_tbl.output
     assert "2 total (1 managed, 1 ejected)" in ws_tbl.output
 
-    ws_json = runner.invoke(main, ["info", "--json", "--path", str(repo)])
+    ws_json = runner.invoke(main, ["status", "--platform", "--json", "--path", str(repo)])
     assert ws_json.exit_code == 0
     ws_data = json.loads(ws_json.output)
-    assert ws_data["workspace"]["name"] == "acme"
-    assert ws_data["workspace"]["product_counts"] == {"total": 2, "managed": 1, "ejected": 1}
+    assert ws_data["ok"] is True
+    assert ws_data["platform"] == "acme"
+    assert ws_data["product_counts"] == {"total": 2, "managed": 1, "ejected": 1}
+    assert "plugins" in ws_data
+    assert collect_workspace_info(repo)["workspace"]["name"] == "acme"
 
-    ws_txt = runner.invoke(main, ["info", "-o", "txt", "--path", str(repo)])
+    ws_txt = runner.invoke(main, ["status", "-o", "txt", "--path", str(repo)])
     assert ws_txt.exit_code == 0
-    assert "workspace\tacme" in ws_txt.output
-    assert "products\t2" in ws_txt.output
+    assert "billing/invoices\t" in ws_txt.output
+    assert "ingest:dlt" in ws_txt.output
+
+    from dpf.models import discover_products, load_platform_config
+    from dpf.ux import build_status_rows
+
+    direct_rows = build_status_rows(repo, load_platform_config(repo), discover_products(repo))
+    assert len(direct_rows) == 2
 
     # Invalid platform.yaml errors across table, json, txt
     plat_path.write_text("not: [valid: yaml", encoding="utf-8")
-    err_tbl = runner.invoke(main, ["info", "--path", str(repo)])
+    err_tbl = runner.invoke(main, ["status", "--path", str(repo)])
     assert err_tbl.exit_code == EXIT_RUNTIME_ERROR
 
-    err_json = runner.invoke(main, ["info", "--json", "--path", str(repo)])
+    err_json = runner.invoke(main, ["status", "--json", "--path", str(repo)])
     assert err_json.exit_code == EXIT_RUNTIME_ERROR
     assert json.loads(err_json.output)["ok"] is False
 
-    err_txt = runner.invoke(main, ["info", "-o", "txt", "--path", str(repo)])
+    err_txt = runner.invoke(main, ["status", "-o", "txt", "--path", str(repo)])
     assert err_txt.exit_code == EXIT_RUNTIME_ERROR
     assert err_txt.output.startswith("ERROR\t")
 
 
-def test_cli_info_product_mode_full_and_minimal(tmp_path: Path) -> None:
+def test_cli_status_product_mode_full_and_minimal(tmp_path: Path) -> None:
     runner = CliRunner()
     repo = tmp_path / "monorepo"
     assert runner.invoke(main, ["init", "acme", "--path", str(repo)]).exit_code == 0
-    assert runner.invoke(main, ["add", "billing/invoices", "--path", str(repo)]).exit_code == 0
+    assert (
+        runner.invoke(main, ["product", "add", "billing/invoices", "--path", str(repo)]).exit_code
+        == 0
+    )
     assert (
         runner.invoke(
             main,
-            ["add", "analytics/summary", "--no-ingest", "--no-export", "--path", str(repo)],
+            [
+                "product",
+                "add",
+                "analytics/summary",
+                "--no-ingest",
+                "--no-export",
+                "--path",
+                str(repo),
+            ],
         ).exit_code
         == 0
     )
@@ -238,29 +255,33 @@ def test_cli_info_product_mode_full_and_minimal(tmp_path: Path) -> None:
     (billing_dir / ".dlt" / "secrets.toml").write_text("api_key = 'secret'\n", encoding="utf-8")
     assert runner.invoke(main, ["sync", "--path", str(repo)]).exit_code == 0
 
-    # Product info table/json/txt on billing/invoices
-    res_b_tbl = runner.invoke(main, ["info", "billing/invoices", "--path", str(repo)])
+    # Product status table/json/txt on billing/invoices
+    res_b_tbl = runner.invoke(main, ["status", "billing/invoices", "--path", str(repo)])
     assert res_b_tbl.exit_code == 0, res_b_tbl.output
-    assert "dpf info — billing/invoices" in res_b_tbl.output
+    assert "dpf status — billing/invoices" in res_b_tbl.output
     assert "11 bytes" in res_b_tbl.output
     assert "captured" in res_b_tbl.output
 
-    res_b_json = runner.invoke(main, ["info", "billing/invoices", "--json", "--path", str(repo)])
+    res_b_json = runner.invoke(main, ["status", "billing/invoices", "--json", "--path", str(repo)])
     assert res_b_json.exit_code == 0
     b_data = json.loads(res_b_json.output)
+    assert b_data["ok"] is True
+    assert b_data["product"] == "billing/invoices"
     assert b_data["local_state"]["duckdb_exists"] is True
     assert b_data["local_state"]["duckdb_size_bytes"] == 11
     assert b_data["local_state"]["raw_schema_captured"] is True
     assert b_data["local_state"]["secrets_file_present"] is True
     assert b_data["capabilities"]["bi"] is None
 
-    res_b_txt = runner.invoke(main, ["info", "billing/invoices", "-o", "txt", "--path", str(repo)])
+    res_b_txt = runner.invoke(
+        main, ["status", "billing/invoices", "-o", "txt", "--path", str(repo)]
+    )
     assert res_b_txt.exit_code == 0
     assert "product\tbilling/invoices" in res_b_txt.output
     assert "duckdb_exists\ttrue" in res_b_txt.output
 
-    # Product info on analytics/summary (BI + consumes, no ingest/export, no local duckdb)
-    res_s_tbl = runner.invoke(main, ["info", "analytics/summary", "--path", str(repo)])
+    # Product status on analytics/summary (BI + consumes, no ingest/export, no local duckdb)
+    res_s_tbl = runner.invoke(main, ["status", "analytics/summary", "--path", str(repo)])
     assert res_s_tbl.exit_code == 0, res_s_tbl.output
     assert "bi:streamlit (port 8502)" in res_s_tbl.output
     assert "billing/invoices.mart_invoices" in res_s_tbl.output
@@ -278,23 +299,28 @@ def test_cli_info_product_mode_full_and_minimal(tmp_path: Path) -> None:
     pipe.write_text(pipe.read_text(encoding="utf-8") + "\n# drift\n", encoding="utf-8")
     drifted_info = collect_product_info(repo, "billing/invoices")
     assert drifted_info["files"]["drift_count"] == 1
-    res_drifted_tbl = runner.invoke(main, ["info", "billing/invoices", "--path", str(repo)])
+    res_drifted_tbl = runner.invoke(main, ["status", "billing/invoices", "--path", str(repo)])
     assert res_drifted_tbl.exit_code == 0
     assert "drift=1" in res_drifted_tbl.output
 
     # Ejected product table render
-    assert runner.invoke(main, ["eject", "analytics/summary", "--path", str(repo)]).exit_code == 0
-    res_ej = runner.invoke(main, ["info", "analytics/summary", "--path", str(repo)])
+    assert (
+        runner.invoke(
+            main, ["product", "eject", "analytics/summary", "--path", str(repo)]
+        ).exit_code
+        == 0
+    )
+    res_ej = runner.invoke(main, ["status", "analytics/summary", "--path", str(repo)])
     assert res_ej.exit_code == 0
     assert "ejected" in res_ej.output
 
     # Missing product
-    missing = runner.invoke(main, ["info", "missing/product", "--json", "--path", str(repo)])
+    missing = runner.invoke(main, ["status", "missing/product", "--json", "--path", str(repo)])
     assert missing.exit_code == EXIT_RUNTIME_ERROR
     assert json.loads(missing.output)["ok"] is False
 
 
-def test_debug_uninitialized_and_invalid_manifests(
+def test_doctor_uninitialized_scopes_and_invalid_manifests(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runner = CliRunner()
@@ -303,24 +329,43 @@ def test_debug_uninitialized_and_invalid_manifests(
     _mock_passing_doctor(monkeypatch)
 
     # Uninitialized workspace without product -> warn (exit 0)
-    res_ok = runner.invoke(main, ["debug", "--path", str(empty_dir)])
+    res_ok = runner.invoke(main, ["doctor", "--full", "--path", str(empty_dir)])
     assert res_ok.exit_code == 0, res_ok.output
     assert "Diagnostics passed" in res_ok.output
+    assert "dpf doctor — environment" in res_ok.output
     assert "WARN" in res_ok.output
 
-    res_json = runner.invoke(main, ["debug", "--json", "--path", str(empty_dir)])
+    res_json = runner.invoke(main, ["doctor", "--json", "--path", str(empty_dir)])
     assert res_json.exit_code == 0
-    assert json.loads(res_json.output)["ok"] is True
+    parsed = json.loads(res_json.output)
+    assert parsed["ok"] is True
+    assert "environment" not in parsed
+
+    # --scope toolchain skips workspace checks
+    res_tc = runner.invoke(
+        main, ["doctor", "--scope", "toolchain", "--json", "--path", str(empty_dir)]
+    )
+    assert res_tc.exit_code == 0
+    tc_data = json.loads(res_tc.output)
+    assert all(c["category"] == "toolchain" for c in tc_data["checks"])
+
+    # --scope product without PRODUCT fails cleanly
+    res_scope_err = runner.invoke(
+        main, ["doctor", "--scope", "product", "--json", "--path", str(empty_dir)]
+    )
+    assert res_scope_err.exit_code == EXIT_RUNTIME_ERROR
+    assert json.loads(res_scope_err.output)["ok"] is False
 
     # Uninitialized workspace WITH product -> fail (exit 1)
-    res_fail_prod = runner.invoke(main, ["debug", "billing/invoices", "--path", str(empty_dir)])
+    res_fail_prod = runner.invoke(main, ["doctor", "billing/invoices", "--path", str(empty_dir)])
     assert res_fail_prod.exit_code == EXIT_RUNTIME_ERROR
     assert "Diagnostics found 1 failure(s)" in res_fail_prod.output
 
     # Invalid platform.yaml
     (empty_dir / "platform.yaml").write_text("bad: true\n", encoding="utf-8")
-    rep_bad_plat = collect_debug_report(empty_dir)
+    rep_bad_plat = collect_doctor_report(empty_dir)
     assert rep_bad_plat.ok is False
+    assert rep_bad_plat.exit_code == EXIT_RUNTIME_ERROR
     assert any(c.name == "platform.yaml" and c.status == "fail" for c in rep_bad_plat.checks)
 
     # Valid platform.yaml + invalid data-product.yaml
@@ -328,18 +373,21 @@ def test_debug_uninitialized_and_invalid_manifests(
     bad_prod = tmp_path / "repo" / "products" / "billing" / "bad"
     bad_prod.mkdir(parents=True)
     (bad_prod / "data-product.yaml").write_text("invalid: yaml\n", encoding="utf-8")
-    rep_bad_dp = collect_debug_report(tmp_path / "repo")
+    rep_bad_dp = collect_doctor_report(tmp_path / "repo")
     assert rep_bad_dp.ok is False
     assert any(c.name == "manifests" and c.status == "fail" for c in rep_bad_dp.checks)
 
 
-def test_debug_healthy_failing_and_product_diagnostics(
+def test_doctor_healthy_failing_and_product_diagnostics(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runner = CliRunner()
     repo = tmp_path / "monorepo"
     assert runner.invoke(main, ["init", "acme", "--path", str(repo)]).exit_code == 0
-    assert runner.invoke(main, ["add", "billing/invoices", "--path", str(repo)]).exit_code == 0
+    assert (
+        runner.invoke(main, ["product", "add", "billing/invoices", "--path", str(repo)]).exit_code
+        == 0
+    )
     _init_git_repo(repo, commit=True)
 
     venv_bin = repo / ".venv" / "bin"
@@ -353,28 +401,36 @@ def test_debug_healthy_failing_and_product_diagnostics(
     monkeypatch.setenv("DPF_ENV", "local")
     monkeypatch.setenv("DPF_API_TOKEN", "top-secret-value")
 
-    # Healthy workspace debug in table, json, txt
-    res_ws_tbl = runner.invoke(main, ["debug", "--path", str(repo)])
+    # Healthy workspace doctor with --full in table, workspace scope, and txt
+    res_ws_tbl = runner.invoke(main, ["doctor", "--full", "--path", str(repo)])
     assert res_ws_tbl.exit_code == 0, res_ws_tbl.output
     assert "Diagnostics passed" in res_ws_tbl.output
     assert "DPF_API_TOKEN=<redacted>" in res_ws_tbl.output
     assert "top-secret-value" not in res_ws_tbl.output
 
-    res_ws_txt = runner.invoke(main, ["debug", "-o", "txt", "--path", str(repo)])
+    res_ws_txt = runner.invoke(
+        main, ["doctor", "--scope", "workspace", "-o", "txt", "--path", str(repo)]
+    )
     assert res_ws_txt.exit_code == 0
     assert "OK\tworkspace\tpolicies\t" in res_ws_txt.output
+    assert "toolchain" not in res_ws_txt.output
 
-    # Product debug before DuckDB/raw.yaml/secrets exist -> warns but passes (sqlmesh binary exists)
-    res_p_warn = runner.invoke(main, ["debug", "billing/invoices", "--json", "--path", str(repo)])
+    # Product doctor before DuckDB/raw.yaml/secrets exist -> warns but passes
+    res_p_warn = runner.invoke(
+        main,
+        ["doctor", "billing/invoices", "--scope", "product", "--json", "--path", str(repo)],
+    )
     assert res_p_warn.exit_code == 0, res_p_warn.output
     p_warn_data = json.loads(res_p_warn.output)
     assert p_warn_data["ok"] is True
+    assert p_warn_data["scope"] == "product"
     assert p_warn_data["product"]["product"] == "billing/invoices"
     statuses = {c["name"]: c["status"] for c in p_warn_data["checks"]}
     assert statuses["local duckdb"] == "warn"
     assert statuses["raw schema"] == "warn"
     assert statuses["dlt secrets"] == "warn"
     assert statuses["transform binary"] == "ok"
+    assert "policies" not in statuses
 
     # Populate DuckDB, raw.yaml, and secrets.toml -> all product checks OK and secret never leaked
     billing_dir = repo / "products" / "billing" / "invoices"
@@ -389,24 +445,28 @@ def test_debug_healthy_failing_and_product_diagnostics(
         "secret_password = 'never-leak-this'\n", encoding="utf-8"
     )
     assert runner.invoke(main, ["sync", "--path", str(repo)]).exit_code == 0
-    res_p_ok = runner.invoke(main, ["debug", "billing/invoices", "--json", "--path", str(repo)])
+    res_p_ok = runner.invoke(
+        main, ["doctor", "billing/invoices", "--full", "--json", "--path", str(repo)]
+    )
     assert res_p_ok.exit_code == 0
     assert "never-leak-this" not in res_p_ok.output
-    p_ok_statuses = {c["name"]: c["status"] for c in json.loads(res_p_ok.output)["checks"]}
+    p_ok_data = json.loads(res_p_ok.output)
+    assert {"environment", "env_vars", "git"}.issubset(p_ok_data)
+    p_ok_statuses = {c["name"]: c["status"] for c in p_ok_data["checks"]}
     assert p_ok_statuses["local duckdb"] == "ok"
     assert p_ok_statuses["raw schema"] == "ok"
     assert p_ok_statuses["dlt secrets"] == "ok"
 
-    # Missing transform binary -> FAIL
+    # Missing transform binary -> FAIL (exit 1)
     sqlmesh_bin.unlink()
     res_bin_fail = runner.invoke(
-        main, ["debug", "billing/invoices", "-o", "txt", "--path", str(repo)]
+        main, ["doctor", "billing/invoices", "-o", "txt", "--path", str(repo)]
     )
     assert res_bin_fail.exit_code == EXIT_RUNTIME_ERROR
     assert "FAIL\tproduct\ttransform binary\t" in res_bin_fail.output
 
-    # Missing product -> FAIL
-    res_missing_p = runner.invoke(main, ["debug", "missing/item", "--json", "--path", str(repo)])
+    # Missing product -> FAIL (exit 1)
+    res_missing_p = runner.invoke(main, ["doctor", "missing/item", "--json", "--path", str(repo)])
     assert res_missing_p.exit_code == EXIT_RUNTIME_ERROR
     p_miss_data = json.loads(res_missing_p.output)
     assert "product" not in p_miss_data
@@ -415,7 +475,7 @@ def test_debug_healthy_failing_and_product_diagnostics(
         for c in p_miss_data["checks"]
     )
 
-    # Policy violation + drift + orphan in workspace debug
+    # Policy violation + drift + orphan in workspace doctor -> exit code 2
     plat_path = repo / "platform.yaml"
     plat = yaml.safe_load(plat_path.read_text(encoding="utf-8"))
     plat["policies"]["allowedExportDestinations"] = ["s3"]
@@ -430,15 +490,16 @@ def test_debug_healthy_failing_and_product_diagnostics(
         encoding="utf-8",
     )
 
-    rep_dirty = collect_debug_report(repo)
+    rep_dirty = collect_doctor_report(repo)
     assert rep_dirty.ok is False
+    assert rep_dirty.exit_code == EXIT_VALIDATION_ERROR
     by_name = {c.name: c for c in rep_dirty.checks}
     assert by_name["policies"].status == "fail"
     assert by_name["managed drift"].status == "fail"
     assert by_name["orphaned files"].status == "warn"
 
 
-def test_debug_transform_only_product_and_workspace_info_no_policies(
+def test_doctor_transform_only_product_and_status_platform_no_policies(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runner = CliRunner()
@@ -447,7 +508,7 @@ def test_debug_transform_only_product_and_workspace_info_no_policies(
     assert (
         runner.invoke(
             main,
-            ["add", "core/model", "--no-ingest", "--no-export", "--path", str(repo)],
+            ["product", "add", "core/model", "--no-ingest", "--no-export", "--path", str(repo)],
         ).exit_code
         == 0
     )
@@ -460,6 +521,10 @@ def test_debug_transform_only_product_and_workspace_info_no_policies(
         "requireDomainTag": False,
         "enforceManagedCheckInCI": False,
         "requireMartContracts": False,
+        "manageRootPyproject": False,
+        "manageGitignore": False,
+        "generateCiWorkflow": False,
+        "generateProductWorkflows": False,
         "generateCodeowners": False,
         "generateDagster": False,
         "generateCatalog": False,
@@ -468,11 +533,11 @@ def test_debug_transform_only_product_and_workspace_info_no_policies(
     plat_path.write_text(yaml.safe_dump(plat, sort_keys=False), encoding="utf-8")
     assert runner.invoke(main, ["sync", "--path", str(repo)]).exit_code == 0
 
-    res_info = runner.invoke(main, ["info", "--path", str(repo)])
+    res_info = runner.invoke(main, ["status", "--platform", "--path", str(repo)])
     assert res_info.exit_code == 0, res_info.output
     assert "none" in res_info.output
 
-    # Enable fitnessFunctions + new policy toggles and verify info rendering
+    # Enable fitnessFunctions + new policy toggles and verify status --platform rendering
     plat["policies"].update(
         {
             "fitnessFunctions": {"enabled": True, "failUnder": 85},
@@ -482,7 +547,7 @@ def test_debug_transform_only_product_and_workspace_info_no_policies(
         }
     )
     plat_path.write_text(yaml.safe_dump(plat, sort_keys=False), encoding="utf-8")
-    res_info_ext = runner.invoke(main, ["info", "--path", str(repo)])
+    res_info_ext = runner.invoke(main, ["status", "--platform", "--path", str(repo)])
     assert res_info_ext.exit_code == 0, res_info_ext.output
     assert "fitness_functions(fail_under=85)" in res_info_ext.output
     assert "allow_custom_ingestion=false" in res_info_ext.output
@@ -492,18 +557,14 @@ def test_debug_transform_only_product_and_workspace_info_no_policies(
     # Also cover fitnessFunctions enabled without failUnder
     plat["policies"]["fitnessFunctions"] = {"enabled": True}
     plat_path.write_text(yaml.safe_dump(plat, sort_keys=False), encoding="utf-8")
-    res_info_nofail = runner.invoke(main, ["info", "--path", str(repo)])
+    res_info_nofail = runner.invoke(main, ["status", "--platform", "--path", str(repo)])
     assert res_info_nofail.exit_code == 0, res_info_nofail.output
     assert "fitness_functions" in res_info_nofail.output
     assert "fail_under=" not in res_info_nofail.output
 
-    # Test debug with custom transform provider not in _TRANSFORM_BINARIES & no .venv
+    # Test doctor with custom transform provider not in _TRANSFORM_BINARIES & no .venv
     _mock_passing_doctor(monkeypatch)
-    monkeypatch.setattr(
-        "dpf.diagnostics.collect_workspace_info",
-        collect_workspace_info,
-    )
-    rep = collect_debug_report(repo, product_id="core/model")
+    rep = collect_doctor_report(repo, product_id="core/model")
     names = {c.name for c in rep.checks}
     assert "raw schema" not in names
     assert "dlt secrets" not in names

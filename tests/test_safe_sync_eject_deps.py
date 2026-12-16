@@ -38,7 +38,7 @@ def _init_repo_with_product(tmp_path: Path, product: str = "billing/invoices") -
     runner = CliRunner()
     repo = tmp_path / "monorepo"
     assert runner.invoke(main, ["init", "acme", "--path", str(repo)]).exit_code == 0
-    assert runner.invoke(main, ["add", product, "--path", str(repo)]).exit_code == 0
+    assert runner.invoke(main, ["product", "add", product, "--path", str(repo)]).exit_code == 0
     return repo
 
 
@@ -69,7 +69,7 @@ def test_sync_refuses_to_overwrite_local_edits_without_force(tmp_path: Path) -> 
     assert "dpf sync --force" in res_tbl.output
     normalized_output = " ".join(res_tbl.output.replace("│", " ").split())
     assert "products/billing/invoices/ingest/pipeline.py" in normalized_output
-    assert "dpf eject billing/invoices --file ingest/pipeline.py" in normalized_output
+    assert "dpf product eject billing/invoices --file ingest/pipeline.py" in normalized_output
     assert "# local team edit" in res_tbl.output
     assert managed_ingest.read_text(encoding="utf-8") == edited_ingest
     assert (product_dir / "transform" / "config.yaml").read_text(encoding="utf-8") == before_config
@@ -144,7 +144,7 @@ def test_apply_sync_plan_raises_sync_conflict_error_and_lifecycle_aborts(tmp_pat
     counts = apply_sync_plan(tmp_path, actions, dry_run=True)
     assert counts[SyncActionKind.UPDATE] == 1
 
-    # Lifecycle command (e.g. `dpf mart add`) also refuses to clobber locally edited managed file
+    # Lifecycle command (e.g. `dpf product mart add`) refuses to clobber locally edited managed file
     runner = CliRunner()
     repo = _init_repo_with_product(tmp_path)
     managed_ingest = repo / "products" / "billing" / "invoices" / "ingest" / "pipeline.py"
@@ -154,7 +154,7 @@ def test_apply_sync_plan_raises_sync_conflict_error_and_lifecycle_aborts(tmp_pat
     )
     res_mart = runner.invoke(
         main,
-        ["mart", "add", "billing/invoices", "mart_extra", "--path", str(repo)],
+        ["product", "mart", "add", "billing/invoices", "mart_extra", "--path", str(repo)],
     )
     assert res_mart.exit_code == EXIT_VALIDATION_ERROR
     assert "Sync aborted" in res_mart.output
@@ -189,6 +189,7 @@ def test_per_file_eject_pass1_and_pass2_files_preserves_remaining_managed_checks
     res_eject = runner.invoke(
         main,
         [
+            "product",
             "eject",
             "billing/invoices",
             "--file",
@@ -228,7 +229,17 @@ def test_per_file_eject_pass1_and_pass2_files_preserves_remaining_managed_checks
     )
     res_re = runner.invoke(
         main,
-        ["eject", "billing/invoices", "--file", "ingest/pipeline.py", "--path", str(repo)],
+        [
+            "product",
+            "eject",
+            "billing/invoices",
+            "--file",
+            "ingest/pipeline.py",
+            "-o",
+            "txt",
+            "--path",
+            str(repo),
+        ],
     )
     assert res_re.exit_code == 0, res_re.output
     assert "# unrelated edit" in export_pipeline.read_text(encoding="utf-8")
@@ -317,13 +328,32 @@ def test_per_file_eject_validation_and_edge_cases(tmp_path: Path) -> None:
 
     # Non-managed / scaffold / nonexistent files rejected cleanly
     res_unknown = runner.invoke(
-        main, ["eject", "billing/invoices", "--file", "ingest/source.py", "--path", str(repo)]
+        main,
+        [
+            "product",
+            "eject",
+            "billing/invoices",
+            "--file",
+            "ingest/source.py",
+            "--path",
+            str(repo),
+        ],
     )
     assert res_unknown.exit_code != 0
     assert "is not a managed file" in res_unknown.output
 
     res_traversal = runner.invoke(
-        main, ["eject", "billing/invoices", "--file", "../escape.py", "--path", str(repo)]
+        main,
+        [
+            "product",
+            "eject",
+            "billing/invoices",
+            "--file",
+            "../escape.py",
+            "--json",
+            "--path",
+            str(repo),
+        ],
     )
     assert res_traversal.exit_code != 0
     assert "Invalid unmanagedFiles path" in res_traversal.output
@@ -342,10 +372,22 @@ def test_per_file_eject_validation_and_edge_cases(tmp_path: Path) -> None:
     assert stripped_bin == []
 
     # Already fully ejected product rejects --file
-    assert runner.invoke(main, ["eject", "billing/invoices", "--path", str(repo)]).exit_code == 0
+    res_full_ej = runner.invoke(
+        main, ["product", "eject", "billing/invoices", "--json", "--path", str(repo)]
+    )
+    assert res_full_ej.exit_code == 0
+    assert json.loads(res_full_ej.output)["mode"] == "product"
     res_already = runner.invoke(
         main,
-        ["eject", "billing/invoices", "--file", "ingest/pipeline.py", "--path", str(repo)],
+        [
+            "product",
+            "eject",
+            "billing/invoices",
+            "--file",
+            "ingest/pipeline.py",
+            "--path",
+            str(repo),
+        ],
     )
     assert res_already.exit_code != 0
     assert "already fully ejected" in res_already.output
