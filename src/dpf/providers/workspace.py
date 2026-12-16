@@ -15,8 +15,6 @@ class CoreWorkspaceProvider:
 
     def resolve(self, workspace_ir: WorkspaceIR) -> list[FileSpec]:
         platform = workspace_ir.platform
-        prod_engine = platform.defaults.prod_engine
-        prod_extra = prod_engine if prod_engine != "motherduck" else None
 
         files: list[FileSpec] = []
 
@@ -32,17 +30,7 @@ class CoreWorkspaceProvider:
                 if d not in provider_deps and d not in custom_set
             ]
             custom_deps = [*product.custom_dependencies, *extra_custom]
-
-            prod_deps: list[str] = []
-            if prod_extra is not None:
-                caps = product.manifest.capabilities
-                if caps.ingestion is not None or caps.export is not None:
-                    prod_deps.append(f"dlt[{prod_extra}]>=1.4.0")
-                if caps.transformation is not None:
-                    if caps.transformation.provider == "dbt":
-                        prod_deps.append(f"dbt-{prod_extra}>=1.8.0")
-                    elif caps.transformation.provider == "sqlmesh":
-                        prod_deps.append(f"sqlmesh[{prod_extra}]>=0.140.0")
+            prod_deps = list(dict.fromkeys(product.prod_dependencies))
 
             files.append(
                 FileSpec(

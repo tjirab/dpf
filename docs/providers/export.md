@@ -38,7 +38,13 @@ capabilities:
 
 | Path | Ownership | Condition | Purpose |
 | :--- | :--- | :--- | :--- |
+| `.dlt/config.toml` | `[MANAGED]` | When not already emitted by ingestion | Non-secret `dlt` configuration. |
+| `.dlt/secrets.toml.example` | `[MANAGED]` | When not already emitted by ingestion | Example credentials template for `prodEngine` and export targets. |
 | `export/pipeline.py` | `[MANAGED]` | Always | Reads `<domain>_<name>.<fromMart>` from DuckDB (`DPF_ENV=local`) or `prodEngine` and exports via `dlt`. |
 | `export/sink.py` | `[SCAFFOLD]` | When any target uses `destination: webhook` or `custom` | `@dlt.destination` reverse-ETL sink stub for custom HTTP/API delivery. |
 
-At runtime, set `DPF_EXPORT_DESTINATION` when `DPF_ENV != "local"` to override the target destination dynamically without modifying managed files.
+### Production Reads & Extras
+
+- When `DPF_ENV != "local"`, `export/pipeline.py` reads marts from `platform.defaults.prodEngine` using `DPF_*` environment variables (`DPF_PG_*`, `DPF_MOTHERDUCK_DATABASE` / `DPF_MOTHERDUCK_TOKEN`, `DPF_SNOWFLAKE_*`, `DPF_BQ_*`), falling back to `[destination.<prodEngine>.credentials]` in `.dlt/secrets.toml` / `dlt.secrets`.
+- `DltExportProvider` registers `[project.optional-dependencies].prod` extras for `prodEngine` (`dlt[snowflake]`, `dlt[bigquery]`, `dlt[postgres]`) and export target destinations (`dlt[s3]`, `dlt[gs]`, `dlt[postgres]`).
+- At runtime, set `DPF_EXPORT_DESTINATION` when `DPF_ENV != "local"` to override the target destination dynamically without modifying managed files (`s3` and `gcs` targets default to `dlt`'s `filesystem` destination).

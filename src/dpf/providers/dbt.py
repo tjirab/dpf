@@ -82,6 +82,10 @@ class DbtTransformationProvider:
         for dep in _DBT_DEPS:
             if dep not in product_ir.dependencies:
                 product_ir.dependencies.append(dep)
+        if prod_engine != "motherduck":
+            prod_dep = f"dbt-{prod_engine}>=1.8.0"
+            if prod_dep not in product_ir.prod_dependencies:
+                product_ir.prod_dependencies.append(prod_dep)
 
         sources = _build_dbt_sources(product_ir)
         attached_upstreams = collect_local_duckdb_attachments(product_ir)

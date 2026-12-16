@@ -47,6 +47,10 @@ class SqlmeshTransformationProvider:
         for dep in ["sqlmesh>=0.140.0", "duckdb>=1.3.2,<2.0"]:
             if dep not in product_ir.dependencies:
                 product_ir.dependencies.append(dep)
+        if prod_engine != "motherduck":
+            prod_dep = f"sqlmesh[{prod_engine}]>=0.140.0"
+            if prod_dep not in product_ir.prod_dependencies:
+                product_ir.prod_dependencies.append(prod_dep)
 
         attached_upstreams = collect_local_duckdb_attachments(product_ir)
         files: list[FileSpec] = [
