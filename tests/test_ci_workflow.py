@@ -267,7 +267,9 @@ def test_workspace_provider_toggles_and_custom_products_dir(tmp_path: Path) -> N
     assert (repo / "data_products" / "billing" / "invoices" / "data-product.yaml").is_file()
 
     root_toml = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
-    assert root_toml["tool"]["uv"]["workspace"]["members"] == ["data_products/*/*"]
+    assert root_toml["project"]["dependencies"] == []
+    assert "workspace" not in root_toml.get("tool", {}).get("uv", {})
+    assert (repo / "data_products" / "billing" / "invoices" / "pyproject.toml").is_file()
 
     wf_text = (repo / ".github" / "workflows" / "dpf-check.yml").read_text(encoding="utf-8")
     assert "uv run dpf check" not in wf_text

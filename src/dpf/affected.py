@@ -8,7 +8,8 @@ from pathlib import Path
 
 from dpf.models import discover_products, parse_consume_ref
 
-_GLOBAL_TRIGGER_FILES = {"platform.yaml", "pyproject.toml", "uv.lock"}
+_GLOBAL_TRIGGER_FILES = {"platform.yaml"}
+_ROOT_DEP_TRIGGER_FILES = {"pyproject.toml", "uv.lock"}
 
 
 def _git_changed_files(root: Path, base_ref: str) -> list[str]:
@@ -37,17 +38,19 @@ def compute_affected_products(
     if any(f in _GLOBAL_TRIGGER_FILES for f in normalized):
         return all_ids
 
+    root_deps_changed = any(f in _ROOT_DEP_TRIGGER_FILES for f in normalized)
     affected: set[str] = set()
     consumers_of: dict[str, set[str]] = {}
     for item in products:
         qid = item.manifest.qualified_id
         rel_posix = item.path.as_posix()
+        has_isolated_env = rel_posix != "." and (root / item.path / "pyproject.toml").is_file()
         is_direct_hit = (
             bool(normalized)
             if rel_posix == "."
             else any(f.startswith(f"{rel_posix}/") for f in normalized)
         )
-        if is_direct_hit:
+        if is_direct_hit or (root_deps_changed and not has_isolated_env):
             affected.add(qid)
         for ref in item.manifest.consumes:
             upstream_id, _ = parse_consume_ref(ref)

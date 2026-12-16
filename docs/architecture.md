@@ -124,7 +124,7 @@ Discovered automatically by `discover_products(root)` via `products/*/*/data-pro
 ```text
 <monorepo-root>/
 ├── platform.yaml                              # Platform-owned spec
-├── pyproject.toml                             # [MANAGED] uv workspace root + shared deps
+├── pyproject.toml                             # [MANAGED] Root dev/tooling project (dpf, pytest, ruff)
 ├── .gitignore                                 # [MANAGED] Python, DuckDB, .dlt secrets/state, SQLMesh state
 ├── .github/
 │   ├── CODEOWNERS                             # [MANAGED] Optional, from product owners
@@ -140,7 +140,7 @@ Discovered automatically by `discover_products(root)` via `products/*/*/data-pro
 └── products/
     └── <domain>/<name>/
         ├── data-product.yaml                  # Domain-owned spec
-        ├── pyproject.toml                     # [MANAGED] uv workspace member package
+        ├── pyproject.toml                     # [MANAGED] Isolated per-product uv project
         ├── schemas/
         │   └── raw.yaml                       # Captured DuckDB schema snapshot (from dpf dev)
         ├── .dlt/
@@ -196,7 +196,7 @@ flowchart LR
 
     subgraph Pass2["Pass 2: Horizontal Resolution (WorkspaceCapabilityProvider)"]
         direction TB
-        Core["CoreWorkspaceProvider<br/>root pyproject.toml,<br/>member pyproject.toml, .gitignore"]
+        Core["CoreWorkspaceProvider<br/>root pyproject.toml,<br/>product pyproject.toml, .gitignore"]
         GHA["GitHubActionsWorkspaceProvider<br/>dpf-check.yml +<br/>product-&lt;domain&gt;-&lt;name&gt;.yml"]
         Owners["CodeownersWorkspaceProvider<br/>.github/CODEOWNERS"]
         Ext["Dagster & Catalog Providers<br/>dagster_definitions.py + catalog/*"]
@@ -227,13 +227,13 @@ Products are first topologically ordered by `consumes` (`_order_products_by_cons
 5. **`FastApiProvider` (`fastapi`)**:
    - Adds `fastapi` / `uvicorn` / `duckdb` dependencies, reads `product_ir.consumed_marts` + `product_ir.exposed_marts`, and emits managed `api/dpf_marts.py` alongside scaffolded `api/main.py` exposing `/health`, `/marts`, and `/marts/{mart_id}`.
 
-> **Ejected products (`managed: false`)**: Pass 1 skips running `ProductCapabilityProvider`s, so no managed product files are emitted for that product. Its `ProductIR` (plus declared mart metadata for downstream `consumes`) is still included in `WorkspaceIR` so Pass 2 keeps it in the root `uv` workspace member list (and `CODEOWNERS` / `catalog`), while `GitHubActionsWorkspaceProvider` and `DagsterWorkspaceProvider` skip generating orchestration artifacts for it.
+> **Ejected products (`managed: false`)**: Pass 1 skips running `ProductCapabilityProvider`s, so no managed product files are emitted for that product. Its `ProductIR` (plus declared mart metadata for downstream `consumes`) is still included in `WorkspaceIR` so Pass 2 keeps it in `CODEOWNERS` and `catalog`, while `GitHubActionsWorkspaceProvider` and `DagsterWorkspaceProvider` skip generating orchestration artifacts for it.
 
 ### Pass 2: Horizontal Workspace Providers
 
 `WorkspaceIR(platform, products)` aggregates all `ProductIR`s and passes them to each `WorkspaceCapabilityProvider`:
 
-- **`CoreWorkspaceProvider`**: Aggregates `product.package_name` (`dpf-<domain>-<name>`) and deduplicated `product.dependencies` across all products into the root `pyproject.toml` (`[tool.uv.workspace] members = ["products/*/*"]`, `[tool.uv.sources]`), emits `pyproject.toml` for each managed product (adding `[project.optional-dependencies] prod` tailored to `prod_engine`), and emits `.gitignore`.
+- **`CoreWorkspaceProvider`**: Emits a lightweight root `pyproject.toml` (dev/tooling dependencies including optional `dpfVersion`, `pytest`, and `ruff`), emits an isolated `pyproject.toml` (`dpf-<domain>-<name>`) for each managed product (with its provider + custom `dependencies` and `[project.optional-dependencies] prod` tailored to `prod_engine`), and emits `.gitignore`.
 - **`GitHubActionsWorkspaceProvider`**: Emits `.github/workflows/dpf-check.yml` and one `.github/workflows/product-<domain>-<name>.yml` per managed product.
 - **`CodeownersWorkspaceProvider`**: Emits `.github/CODEOWNERS` mapping `/products/<domain>/<name>/` to `metadata.owner` when `policies.generateCodeowners` is enabled.
 - **`DagsterWorkspaceProvider`**: Emits `orchestration/dagster_definitions.py` with `@asset` dependencies wired from `consumes` and schedules from `ingestion.schedule` when `policies.generateDagster` is enabled.
@@ -355,8 +355,9 @@ sequenceDiagram
 `src/dpf/affected.py` powers incremental PR verification via `dpf affected`:
 
 1. Collects changed file paths via `git diff --name-only <base_ref>...HEAD` (default `origin/main`, falling back to `git diff --name-only HEAD`) or explicit `--changed-file` flags.
-2. If any global trigger file changed (`platform.yaml`, `pyproject.toml`, `uv.lock`), **all** discovered products are marked affected.
-3. Otherwise, any product whose directory prefix (`products/<domain>/<name>/`) matches a changed file is marked affected, and impact propagates transitively downstream across `consumes` edges.
+2. If `platform.yaml` changed, **all** discovered products are marked affected.
+3. If root `pyproject.toml` or `uv.lock` changed, only products sharing the root environment (without an isolated per-product `pyproject.toml`) are marked affected.
+4. Otherwise, any product whose directory prefix (`products/<domain>/<name>/`) matches a changed file is marked affected, and impact propagates transitively downstream across `consumes` edges.
 
 The synthesized `.github/workflows/dpf-check.yml` workflow ties governance and testing together in two jobs:
 - **`check`**: Runs `uv sync --frozen`, `uv run dpf check`, `uv run dpf affected --json` (exporting the matrix JSON), `uv run ruff check .`, and `uv run pytest -v` (if `tests/` exists).

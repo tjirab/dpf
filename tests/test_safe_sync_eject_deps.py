@@ -423,10 +423,7 @@ def test_custom_product_dependencies_synthesized_and_validated(tmp_path: Path) -
     assert prod_deps.count("httpx>=0.27.0") == 1
 
     root_toml = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
-    root_deps = root_toml["project"]["dependencies"]
-    assert "httpx>=0.27.0" in root_deps
-    assert "polars[pyarrow]>=1.0.0" in root_deps
-    assert root_deps.count("duckdb>=1.3.2,<2.0") == 1
+    assert root_toml["project"]["dependencies"] == []
 
     req = required_packages_for_product(find_product(repo, "billing/invoices"))
     assert "httpx" in req

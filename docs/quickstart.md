@@ -37,7 +37,7 @@ dpf init acme-platform \
 
 This creates `platform.yaml` and runs an initial `dpf sync`, synthesizing:
 
-- `pyproject.toml` (`[tool.uv.workspace]` configured for `products/*/*`)
+- `pyproject.toml` (root dev/tooling dependencies)
 - `.gitignore` (ignoring `.venv`, `local_data`, `.sqlmesh`, `.dlt` secrets/state)
 - `.github/workflows/dpf-check.yml` (PR governance and affected-product CI matrix)
 
@@ -55,16 +55,15 @@ dpf product add billing/invoices \
   --non-interactive
 ```
 
-`dpf product add` writes `products/billing/invoices/data-product.yaml` and immediately synthesizes all product-level `[MANAGED]` and `[SCAFFOLD]` files plus workspace-level CI and `pyproject.toml` updates.
+`dpf product add` writes `products/billing/invoices/data-product.yaml` and immediately synthesizes all product-level `[MANAGED]` and `[SCAFFOLD]` files (including an isolated `products/billing/invoices/pyproject.toml`) plus workspace-level CI updates.
 
 ---
 
 ## 4. Run the Local DuckDB Loop
 
-Install workspace dependencies and run the full local pipeline (`ingest` -> `capture-schema` -> `transform` -> `export`):
+Install product dependencies (automatically via `dpf dev`, or explicitly with `uv sync --project products/billing/invoices`) and run the full local pipeline (`ingest` -> `capture-schema` -> `transform` -> `export`):
 
 ```bash
-uv sync
 dpf dev billing/invoices
 ```
 

@@ -55,7 +55,7 @@ Every file synthesized by `dpf` has a `FileOwnership` (`src/dpf/ir.py`) that def
 | Path (relative to repo or product root) | Ownership | Producer | Purpose |
 | :--- | :--- | :--- | :--- |
 | `platform.yaml` | User (Platform) | `dpf init` / Platform team | Platform defaults, provider allow-lists, policies |
-| `pyproject.toml` (root) | `[MANAGED]` | `CoreWorkspaceProvider` | `uv` workspace members & aggregated dependencies |
+| `pyproject.toml` (root) | `[MANAGED]` | `CoreWorkspaceProvider` | Root dev/tooling project (`dpf`, `pytest`, `ruff`) |
 | `.gitignore` | `[MANAGED]` | `CoreWorkspaceProvider` | Ignores `.venv`, `local_data`, `.sqlmesh`, `.dlt/pipelines`, secrets |
 | `.github/workflows/dpf-check.yml` | `[MANAGED]` | `GitHubActionsWorkspaceProvider` | PR/main `dpf check`, `dpf affected` matrix, lint/tests |
 | `.github/workflows/product-<domain>-<name>.yml` | `[MANAGED]` | `GitHubActionsWorkspaceProvider` | Per-product cron/push pipeline workflow |
@@ -63,7 +63,7 @@ Every file synthesized by `dpf` has a `FileOwnership` (`src/dpf/ir.py`) that def
 | `orchestration/dagster_definitions.py` | `[MANAGED]` | `DagsterWorkspaceProvider` | Dagster `@asset` graph + schedules (when `generateDagster: true`) |
 | `catalog/catalog.yaml`, `catalog/CATALOG.md`, `catalog/index.html` | `[MANAGED]` | `CatalogWorkspaceProvider` | Machine-readable catalog, Mermaid lineage, and interactive SVG explorer (when `generateCatalog: true`) |
 | `products/<d>/<n>/data-product.yaml` | User (Domain) | `dpf product add` / Domain team | Declarative product manifest (`consumes`, `capabilities`) |
-| `products/<d>/<n>/pyproject.toml` | `[MANAGED]` | `CoreWorkspaceProvider` | `uv` workspace member package (`dpf-<domain>-<name>`) |
+| `products/<d>/<n>/pyproject.toml` | `[MANAGED]` | `CoreWorkspaceProvider` | Isolated per-product `uv` project (`dpf-<domain>-<name>`) |
 | `products/<d>/<n>/schemas/raw.yaml` | State Snapshot | `dpf dev` (`--capture-schema-only`) | Captured DuckDB raw table columns & normalized SQL types |
 | `products/<d>/<n>/.dlt/config.toml` | `[MANAGED]` | `DltIngestionProvider` | Non-secret `dlt` configuration |
 | `products/<d>/<n>/.dlt/secrets.toml.example` | `[MANAGED]` | `DltIngestionProvider` | Example credentials template tailored to `prodEngine` |
@@ -192,7 +192,7 @@ When you update `platform.yaml` (for example, changing `prodEngine`, enabling `g
 
 `GitHubActionsWorkspaceProvider` generates `.github/workflows/dpf-check.yml`:
 1. Runs `uv sync --frozen`, `uv run dpf check`, `ruff check .`, and `pytest -v`.
-2. Calls `uv run dpf affected --json` to compute impacted `<domain>/<name>` products from `git diff --name-only origin/main...HEAD` (transitively propagating across `consumes`, or returning all products if `platform.yaml`, `pyproject.toml`, or `uv.lock` changed).
+2. Calls `uv run dpf affected --json` to compute impacted `<domain>/<name>` products from `git diff --name-only origin/main...HEAD` (transitively propagating across `consumes`, marking all products if `platform.yaml` changed, or marking shared-root products without their own `pyproject.toml` if root `pyproject.toml`/`uv.lock` changed).
 3. Fans out a `test-affected` matrix job running `uv run dpf dev "<product>"` for each affected product.
 
 ### Workflow P4: Extend `dpf` with Custom Providers

@@ -168,18 +168,45 @@ def find_missing_packages(python_exe: str, packages: Iterable[str]) -> list[str]
     return [str(p) for p in data]
 
 
-def sync_workspace_dependencies(root: Path, *, verbose: bool = False) -> None:
-    """Run `uv sync` in the workspace root to create or update `.venv`."""
+def product_project_dir(root: Path, product: LoadedProduct) -> Path:
+    """Return isolated product directory when it has its own pyproject.toml, else workspace root."""
+    if product.path != Path("."):
+        candidate = root / product.path
+        if (candidate / "pyproject.toml").is_file():
+            return candidate
+    return root
+
+
+def product_venv_python(root: Path, product: LoadedProduct) -> Path:
+    """Return the `.venv/bin/python` path for a product's resolved project directory."""
+    return product_project_dir(root, product) / ".venv" / "bin" / "python"
+
+
+def _sync_cmd_str(project_rel: str | None) -> str:
+    return f"uv sync --project {project_rel}" if project_rel else "uv sync"
+
+
+def _run_uv_sync(
+    root: Path, *, project_rel: str | None = None, verbose: bool = False
+) -> None:
+    sync_cmd = _sync_cmd_str(project_rel)
     uv_exe = shutil.which("uv")
     if not uv_exe:
         raise FileNotFoundError(
             "`uv` executable not found on PATH. Install uv (https://docs.astral.sh/uv/) "
-            "and run `uv sync` in the workspace root."
+            f"and run `{sync_cmd}` in the workspace root."
         )
-    env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
+    cmd = [uv_exe, "sync"]
+    if project_rel:
+        cmd.extend(["--project", project_rel])
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in {"VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT"}
+    }
     try:
         subprocess.run(
-            [uv_exe, "sync"],
+            cmd,
             cwd=root,
             env=env,
             check=True,
@@ -189,14 +216,68 @@ def sync_workspace_dependencies(root: Path, *, verbose: bool = False) -> None:
     except subprocess.CalledProcessError as exc:
         combined = ((exc.stdout or "") + "\n" + (exc.stderr or "")).strip()
         raise DevStepError(
-            "Sync dependencies (uv sync)", [uv_exe, "sync"], exc.returncode, combined
+            f"Sync dependencies ({sync_cmd})", cmd, exc.returncode, combined
         ) from exc
 
 
-def resolve_python_executable(root: Path, override: str | None = None) -> str:
-    """Resolve the monorepo Python interpreter (`.venv/bin/python`)."""
+def sync_product_dependencies(
+    root: Path, product: LoadedProduct, *, verbose: bool = False
+) -> None:
+    """Run `uv sync` for a single product's isolated project (or root fallback)."""
+    project_dir = product_project_dir(root, product)
+    project_rel = product.path.as_posix() if project_dir != root else None
+    _run_uv_sync(root, project_rel=project_rel, verbose=verbose)
+
+
+def sync_workspace_dependencies(
+    root: Path,
+    *,
+    verbose: bool = False,
+    product: LoadedProduct | None = None,
+) -> None:
+    """Run `uv sync` for a specific product, or root plus all isolated product environments."""
+    if product is not None:
+        sync_product_dependencies(root, product, verbose=verbose)
+        return
+
+    has_platform = (root / "platform.yaml").is_file()
+    if (root / "pyproject.toml").is_file() or not has_platform:
+        _run_uv_sync(root, verbose=verbose)
+
+    if has_platform:
+        from dpf.models import discover_products
+
+        for item in discover_products(root):
+            if product_project_dir(root, item) != root:
+                sync_product_dependencies(root, item, verbose=verbose)
+
+
+def resolve_python_executable(
+    root: Path,
+    override: str | None = None,
+    *,
+    product: LoadedProduct | None = None,
+) -> str:
+    """Resolve the Python interpreter for a product or the workspace root."""
     if override:
         return override
+    if product is not None:
+        project_dir = product_project_dir(root, product)
+        venv_py = project_dir / ".venv" / "bin" / "python"
+        if venv_py.is_file():
+            return str(venv_py)
+        project_rel = product.path.as_posix() if project_dir != root else None
+        sync_cmd = _sync_cmd_str(project_rel)
+        label = (
+            f"Product '{product.manifest.qualified_id}' .venv"
+            if project_rel
+            else "Workspace .venv"
+        )
+        raise FileNotFoundError(
+            f"{label} not found at {venv_py}. "
+            f"Run `{sync_cmd}` in {root} (or run `dpf dev` without `--no-install`)."
+        )
+
     venv_py = root / ".venv" / "bin" / "python"
     if venv_py.is_file():
         return str(venv_py)
@@ -215,30 +296,39 @@ def ensure_product_environment(
     python_bin: str | None = None,
     on_deps_sync: Callable[[list[str]], None] | None = None,
 ) -> str:
-    """Ensure `.venv` exists with required product packages, running `uv sync` if enabled."""
+    """Ensure product `.venv` exists with required packages, running `uv sync` if enabled."""
     if python_bin:
         return python_bin
 
-    venv_py = root / ".venv" / "bin" / "python"
+    project_dir = product_project_dir(root, product)
+    project_rel = product.path.as_posix() if project_dir != root else None
+    sync_cmd = _sync_cmd_str(project_rel)
+    venv_py = project_dir / ".venv" / "bin" / "python"
     required = required_packages_for_product(product)
     missing = (
         find_missing_packages(str(venv_py), required) if venv_py.is_file() else list(required)
     )
     if missing:
+        label = (
+            f"Product '{product.manifest.qualified_id}' .venv"
+            if project_rel
+            else "Workspace .venv"
+        )
         if sync_deps and shutil.which("uv"):
             if on_deps_sync:
                 on_deps_sync(missing)
-            sync_workspace_dependencies(root, verbose=verbose)
+            sync_product_dependencies(root, product, verbose=verbose)
             if not venv_py.is_file():
                 raise FileNotFoundError(
-                    f"Workspace .venv was not created at {venv_py} after `uv sync`."
+                    f"{label} was not created at {venv_py} after `{sync_cmd}`."
                 )
         else:
-            hint = f"Run `uv sync` in {root} (or run `dpf dev` without `--no-install`)."
+            hint = f"Run `{sync_cmd}` in {root} (or run `dpf dev` without `--no-install`)."
             if not venv_py.is_file():
-                raise FileNotFoundError(f"Workspace .venv not found at {venv_py}. {hint}")
+                raise FileNotFoundError(f"{label} not found at {venv_py}. {hint}")
+            dep_scope = "product" if project_rel else "workspace"
             raise RuntimeError(
-                f"Missing workspace dependencies ({', '.join(missing)}) in {venv_py}. {hint}"
+                f"Missing {dep_scope} dependencies ({', '.join(missing)}) in {venv_py}. {hint}"
             )
 
     return str(venv_py)
@@ -274,7 +364,7 @@ def capture_raw_schemas(
     if not db_path.is_file():
         raise FileNotFoundError(f"DuckDB database not found at {db_path}")
 
-    py_exe = resolve_python_executable(root, python_bin)
+    py_exe = resolve_python_executable(root, python_bin, product=product)
     raw_schema = f"raw_{product.manifest.slug}"
     proc = subprocess.run(
         [py_exe, "-c", _DUCKDB_INTROSPECT_SCRIPT, str(db_path), raw_schema],
@@ -542,35 +632,8 @@ def run_product_dev(
     return DevRunResult(product=product_id, steps=[*upstream_steps, *results])
 
 
-def _doctor_packages_for_workspace(root: Path) -> tuple[str, ...]:
-    """Determine expected workspace Python packages from platform.yaml and products."""
-    import yaml
-
-    from dpf.models import discover_products, load_platform_config
-
-    packages: list[str] = []
-    try:
-        platform = load_platform_config(root)
-        if (
-            "dlt" in platform.providers.ingestion.allowed
-            or "dlt" in platform.providers.export.allowed
-        ):
-            _append_unique(packages, ("dlt",))
-        for engine in platform.providers.transformation.allowed:
-            _append_unique(packages, _TRANSFORM_PACKAGES.get(engine, ()))
-        for product in discover_products(root):
-            _append_unique(packages, required_packages_for_product(product))
-    except (FileNotFoundError, ValueError, yaml.YAMLError):
-        _append_unique(packages, ("dlt", "sqlmesh"))
-
-    if "sqlmesh" not in packages and "dbt-core" not in packages:
-        _append_unique(packages, ("sqlmesh",))
-    _append_unique(packages, ("duckdb",))
-    return tuple(packages)
-
-
 def collect_doctor_checks(root: Path, *, python_bin: str | None = None) -> list[DoctorCheck]:
-    """Inspect local toolchain readiness for dpf and workspace execution."""
+    """Inspect local toolchain readiness for dpf and per-product execution."""
     checks: list[DoctorCheck] = []
 
     py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
@@ -597,20 +660,52 @@ def collect_doctor_checks(root: Path, *, python_bin: str | None = None) -> list[
 
     has_platform = (root / "platform.yaml").is_file()
     if has_platform:
-        venv_py = root / ".venv" / "bin" / "python"
-        target_py = python_bin or (str(venv_py) if venv_py.is_file() else "")
-        if not target_py:
+        root_venv_py = root / ".venv" / "bin" / "python"
+        root_target_py = python_bin or (str(root_venv_py) if root_venv_py.is_file() else "")
+        if not root_target_py:
             checks.append(
                 DoctorCheck(
                     name="workspace .venv",
                     ok=False,
-                    detail=f"missing at {venv_py}",
+                    detail=f"missing at {root_venv_py}",
                     hint="Run `uv sync` in the monorepo root",
                 )
             )
         else:
-            checks.append(DoctorCheck(name="workspace .venv", ok=True, detail=target_py))
-            for pkg in _doctor_packages_for_workspace(root):
+            checks.append(DoctorCheck(name="workspace .venv", ok=True, detail=root_target_py))
+
+        import yaml
+
+        from dpf.models import discover_products
+
+        try:
+            products = discover_products(root)
+        except (FileNotFoundError, ValueError, yaml.YAMLError):
+            products = []
+
+        for product in products:
+            project_dir = product_project_dir(root, product)
+            isolated = project_dir != root
+            prod_venv_py = project_dir / ".venv" / "bin" / "python"
+            target_py = python_bin or (str(prod_venv_py) if prod_venv_py.is_file() else "")
+            sync_cmd = _sync_cmd_str(product.path.as_posix() if isolated else None)
+            if isolated:
+                venv_name = f"{product.manifest.qualified_id} .venv"
+                if not target_py:
+                    checks.append(
+                        DoctorCheck(
+                            name=venv_name,
+                            ok=False,
+                            detail=f"missing at {prod_venv_py}",
+                            hint=f"Run `{sync_cmd}` in the monorepo root",
+                        )
+                    )
+                    continue
+                checks.append(DoctorCheck(name=venv_name, ok=True, detail=target_py))
+            elif not target_py:
+                continue
+
+            for pkg in required_packages_for_product(product):
                 proc = subprocess.run(
                     [
                         target_py,
@@ -620,17 +715,23 @@ def collect_doctor_checks(root: Path, *, python_bin: str | None = None) -> list[
                     capture_output=True,
                     text=True,
                 )
+                check_name = f"{product.manifest.qualified_id}:{pkg}" if isolated else pkg
                 if proc.returncode == 0:
                     checks.append(
-                        DoctorCheck(name=pkg, ok=True, detail=proc.stdout.strip())
+                        DoctorCheck(name=check_name, ok=True, detail=proc.stdout.strip())
                     )
                 else:
+                    detail = (
+                        f"not installed in {product.path.as_posix()}/.venv"
+                        if isolated
+                        else "not installed in workspace .venv"
+                    )
                     checks.append(
                         DoctorCheck(
-                            name=pkg,
+                            name=check_name,
                             ok=False,
-                            detail="not installed in workspace .venv",
-                            hint="Run `uv sync` in the monorepo root",
+                            detail=detail,
+                            hint=f"Run `{sync_cmd}` in the monorepo root",
                         )
                     )
 

@@ -3,14 +3,7 @@ name = "{{ workspace_name }}"
 version = "0.1.0"
 description = "Data platform monorepo managed by dpf"
 requires-python = ">={{ python_version }}"
-dependencies = [
-{% for dep in shared_dependencies %}
-    "{{ dep }}",
-{% endfor %}
-{% for pkg in member_packages %}
-    "{{ pkg }}",
-{% endfor %}
-]
+dependencies = []
 
 [dependency-groups]
 dev = [
@@ -23,13 +16,3 @@ dev = [
 
 [tool.uv]
 package = false
-
-[tool.uv.workspace]
-members = ["{{ products_workspace_glob }}"]
-{% if member_packages %}
-
-[tool.uv.sources]
-{% for pkg in member_packages %}
-{{ pkg }} = { workspace = true }
-{% endfor %}
-{% endif %}

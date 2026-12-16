@@ -9,7 +9,7 @@ from dpf.templates import render_template
 
 
 class CoreWorkspaceProvider:
-    """Synthesizes shared uv workspace pyproject.toml, member pyproject.toml, and .gitignore."""
+    """Synthesizes root tooling pyproject.toml, isolated product pyproject.toml, and .gitignore."""
 
     name = "core_workspace"
 
@@ -19,11 +19,11 @@ class CoreWorkspaceProvider:
         prod_extra = prod_engine if prod_engine != "motherduck" else None
 
         files: list[FileSpec] = []
-        shared_deps: list[str] = ["duckdb>=1.3.2,<2.0"]
-        member_packages: list[str] = []
 
         for product in workspace_ir.products:
-            member_packages.append(product.package_name)
+            if not product.manifest.managed:
+                continue
+
             custom_set = set(product.custom_dependencies)
             provider_deps = [d for d in product.dependencies if d not in custom_set]
             extra_custom = [
@@ -32,12 +32,6 @@ class CoreWorkspaceProvider:
                 if d not in provider_deps and d not in custom_set
             ]
             custom_deps = [*product.custom_dependencies, *extra_custom]
-            for dep in [*provider_deps, *custom_deps]:
-                if dep not in shared_deps:
-                    shared_deps.append(dep)
-
-            if not product.manifest.managed:
-                continue
 
             prod_deps: list[str] = []
             if prod_extra is not None:
@@ -66,8 +60,6 @@ class CoreWorkspaceProvider:
                 )
             )
 
-        products_dir = platform.defaults.products_dir
-        products_workspace_glob = "*/*" if products_dir == "." else f"{products_dir}/*/*"
         if platform.policies.manage_root_pyproject:
             files.append(
                 FileSpec(
@@ -76,10 +68,7 @@ class CoreWorkspaceProvider:
                         "workspace/root_pyproject.toml.j2",
                         workspace_name=platform.metadata.name,
                         python_version=platform.defaults.python,
-                        shared_dependencies=shared_deps,
-                        member_packages=member_packages,
                         dpf_dependency=platform.defaults.dpf_dependency,
-                        products_workspace_glob=products_workspace_glob,
                     ),
                     ownership=FileOwnership.MANAGED,
                 )
