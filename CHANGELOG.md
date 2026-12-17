@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.6.0](https://github.com/tjirab/dpf/compare/v0.5.0...v0.6.0) (2026-12-17)
+
+
+### Features
+
+* **dlt:** support prodEngine reads, secrets fallback, and provider prod extras ([#79](https://github.com/tjirab/dpf/issues/79)) ([301bb24](https://github.com/tjirab/dpf/commit/301bb24523c8ebdde643efb4d2e63c161fa007ec))
+* **policy:** tiered enforcement (warn/ratchet/error) and expiring waivers ([#68](https://github.com/tjirab/dpf/issues/68)) ([4db575a](https://github.com/tjirab/dpf/commit/4db575a389160c2dab73e1d660c67b8e72e516bf))
+* **workspace:** isolate per-product runtime environments and narrow affected triggers ([#74](https://github.com/tjirab/dpf/issues/74)) ([c6bf83c](https://github.com/tjirab/dpf/commit/c6bf83c316ef7aa3fccf232e8aedf7c139f62cf3))
+
 ## [0.5.0](https://github.com/tjirab/dpf/compare/v0.4.0...v0.5.0) (2026-12-16)
 
 
