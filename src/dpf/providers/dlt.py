@@ -3,18 +3,65 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 
 from dpf.ir import ExposedDataset, FileOwnership, FileSpec, ProductIR
 from dpf.models import PlatformConfig
 from dpf.templates import render_template
 
 _DLT_DEPS = ["dlt[duckdb,parquet]>=1.4.0", "duckdb>=1.3.2,<2.0"]
+_DLT_PROD_ENGINE_EXTRAS: dict[str, str] = {
+    "snowflake": "dlt[snowflake]>=1.4.0",
+    "bigquery": "dlt[bigquery]>=1.4.0",
+    "postgres": "dlt[postgres]>=1.4.0",
+}
+_DLT_EXPORT_DEST_EXTRAS: dict[str, str] = {
+    "postgres": "dlt[postgres]>=1.4.0",
+    "s3": "dlt[s3]>=1.4.0",
+    "gcs": "dlt[gs]>=1.4.0",
+}
 
 
-def _add_unique_deps(product_ir: ProductIR, deps: list[str]) -> None:
+def dlt_prod_dependencies(
+    prod_engine: str,
+    export_destinations: Iterable[str] = (),
+) -> list[str]:
+    """Return deduplicated dlt prod optional dependencies for engine and export targets."""
+    deps: list[str] = []
+    engine_extra = _DLT_PROD_ENGINE_EXTRAS.get(prod_engine)
+    if engine_extra is not None:
+        deps.append(engine_extra)
+    for dest in export_destinations:
+        dest_extra = _DLT_EXPORT_DEST_EXTRAS.get(dest)
+        if dest_extra is not None and dest_extra not in deps:
+            deps.append(dest_extra)
+    return deps
+
+
+def _append_unique(target: list[str], deps: Iterable[str]) -> None:
     for dep in deps:
-        if dep not in product_ir.dependencies:
-            product_ir.dependencies.append(dep)
+        if dep not in target:
+            target.append(dep)
+
+
+def _build_export_targets_context(product_ir: ProductIR) -> list[dict[str, str]]:
+    export = product_ir.manifest.capabilities.export
+    if export is None:
+        return []
+    return [
+        {
+            "name": t.name,
+            "from_mart": t.from_mart,
+            "destination": t.destination,
+            "dlt_destination": (
+                "filesystem" if t.destination in ("s3", "gcs") else t.destination
+            ),
+            "format": t.format,
+            "slug": re.sub(r"[^a-zA-Z0-9_]", "_", t.name),
+            "endpoint_env": t.endpoint_env or "DPF_EXPORT_WEBHOOK_URL",
+        }
+        for t in export.targets
+    ]
 
 
 class DltIngestionProvider:
@@ -42,7 +89,8 @@ class DltIngestionProvider:
                     table_columns=product_ir.raw_schemas,
                 )
             )
-        _add_unique_deps(product_ir, _DLT_DEPS)
+        _append_unique(product_ir.dependencies, _DLT_DEPS)
+        _append_unique(product_ir.prod_dependencies, dlt_prod_dependencies(prod_engine))
 
         custom_sources = [s for s in all_sources if s.type == "custom"]
         verified_sources = [
@@ -50,6 +98,7 @@ class DltIngestionProvider:
             for s in all_sources
             if s.type == "verified"
         ]
+        export_targets = _build_export_targets_context(product_ir)
 
         files = [
             FileSpec(
@@ -59,7 +108,11 @@ class DltIngestionProvider:
             ),
             FileSpec(
                 relative_path=base / ".dlt" / "secrets.toml.example",
-                content=render_template("dlt/secrets.toml.example.j2", prod_engine=prod_engine),
+                content=render_template(
+                    "dlt/secrets.toml.example.j2",
+                    prod_engine=prod_engine,
+                    export_targets=export_targets,
+                ),
                 ownership=FileOwnership.MANAGED,
             ),
             FileSpec(
@@ -131,22 +184,41 @@ class DltExportProvider:
 
         dp = product_ir.manifest
         base = product_ir.product_path
-        _add_unique_deps(product_ir, _DLT_DEPS)
+        prod_engine = platform.defaults.prod_engine
+        _append_unique(product_ir.dependencies, _DLT_DEPS)
+        _append_unique(
+            product_ir.prod_dependencies,
+            dlt_prod_dependencies(prod_engine, [t.destination for t in export.targets]),
+        )
 
-        targets_ctx = [
-            {
-                "name": t.name,
-                "from_mart": t.from_mart,
-                "destination": t.destination,
-                "format": t.format,
-                "slug": re.sub(r"[^a-zA-Z0-9_]", "_", t.name),
-                "endpoint_env": t.endpoint_env or "DPF_EXPORT_WEBHOOK_URL",
-            }
-            for t in export.targets
-        ]
+        targets_ctx = _build_export_targets_context(product_ir)
         sink_targets = [t for t in targets_ctx if t["destination"] in ("webhook", "custom")]
 
-        files = [
+        existing_paths = {spec.relative_path for spec in product_ir.files}
+        files: list[FileSpec] = []
+        config_path = base / ".dlt" / "config.toml"
+        if config_path not in existing_paths:
+            files.append(
+                FileSpec(
+                    relative_path=config_path,
+                    content=render_template("dlt/config.toml.j2"),
+                    ownership=FileOwnership.MANAGED,
+                )
+            )
+        secrets_path = base / ".dlt" / "secrets.toml.example"
+        if secrets_path not in existing_paths:
+            files.append(
+                FileSpec(
+                    relative_path=secrets_path,
+                    content=render_template(
+                        "dlt/secrets.toml.example.j2",
+                        prod_engine=prod_engine,
+                        export_targets=targets_ctx,
+                    ),
+                    ownership=FileOwnership.MANAGED,
+                )
+            )
+        files.append(
             FileSpec(
                 relative_path=base / "export" / "pipeline.py",
                 content=render_template(
@@ -157,11 +229,11 @@ class DltExportProvider:
                     schema_name=dp.slug,
                     slug=dp.slug,
                     qualified_id=dp.qualified_id,
-                    prod_engine=platform.defaults.prod_engine,
+                    prod_engine=prod_engine,
                 ),
                 ownership=FileOwnership.MANAGED,
             ),
-        ]
+        )
         if sink_targets:
             files.append(
                 FileSpec(

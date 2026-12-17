@@ -4,8 +4,10 @@ import os
 {% if has_sinks %}
 import sys
 {% endif %}
+import tomllib
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import dlt
 import duckdb
@@ -25,6 +27,26 @@ DEFAULT_DB_PATH = PRODUCT_ROOT / "local_data" / "warehouse.duckdb"
 DEFAULT_EXPORT_DIR = PRODUCT_ROOT / "local_data" / "exports"
 
 
+def _dlt_destination_creds(engine: str) -> dict[str, Any]:
+    creds: dict[str, Any] = {}
+    secrets_path = PRODUCT_ROOT / ".dlt" / "secrets.toml"
+    if secrets_path.is_file():
+        with secrets_path.open("rb") as fh:
+            raw = tomllib.load(fh)
+        dest_creds = raw.get("destination", {}).get(engine, {}).get("credentials")
+        if isinstance(dest_creds, dict):
+            creds.update(dest_creds)
+    secrets_obj = getattr(dlt, "secrets", None)
+    if secrets_obj is not None:
+        try:
+            sec = secrets_obj.get(f"destination.{engine}.credentials")
+        except Exception:
+            sec = None
+        if hasattr(sec, "items"):
+            creds.update(dict(sec.items()))
+    return creds
+
+
 def _read_mart_rows(query: str) -> Iterator[dict]:
     env = os.environ.get("DPF_ENV", "local")
     if env == "local":
@@ -41,12 +63,13 @@ def _read_mart_rows(query: str) -> Iterator[dict]:
 
     import psycopg2
 
+    creds = _dlt_destination_creds("postgres")
     with psycopg2.connect(
-        host=os.environ.get("DPF_PG_HOST", "localhost"),
-        port=int(os.environ.get("DPF_PG_PORT", "5432")),
-        user=os.environ.get("DPF_PG_USER", ""),
-        password=os.environ.get("DPF_PG_PASSWORD", ""),
-        dbname=os.environ.get("DPF_PG_DATABASE", ""),
+        host=os.environ.get("DPF_PG_HOST") or str(creds.get("host") or "localhost"),
+        port=int(os.environ.get("DPF_PG_PORT") or creds.get("port") or 5432),
+        user=os.environ.get("DPF_PG_USER") or str(creds.get("username") or ""),
+        password=os.environ.get("DPF_PG_PASSWORD") or str(creds.get("password") or ""),
+        dbname=os.environ.get("DPF_PG_DATABASE") or str(creds.get("database") or ""),
     ) as conn:
         with conn.cursor() as cur:
             cur.execute(query)
@@ -55,8 +78,16 @@ def _read_mart_rows(query: str) -> Iterator[dict]:
                 yield dict(zip(cols, row, strict=True))
 {% elif prod_engine == "motherduck" %}
 
-    md_db = os.environ.get("DPF_MOTHERDUCK_DATABASE", "md:analytics")
-    with duckdb.connect(md_db, read_only=True) as conn:
+    creds = _dlt_destination_creds("motherduck")
+    md_db = (
+        os.environ.get("DPF_MOTHERDUCK_DATABASE")
+        or str(creds.get("database") or "md:analytics")
+    )
+    md_token = os.environ.get("DPF_MOTHERDUCK_TOKEN") or str(creds.get("token") or "")
+    connect_kwargs: dict[str, Any] = {"read_only": True}
+    if md_token:
+        connect_kwargs["config"] = {"motherduck_token": md_token}
+    with duckdb.connect(md_db, **connect_kwargs) as conn:
         rel = conn.execute(query)
         cols = [desc[0] for desc in rel.description]
         for row in rel.fetchall():
@@ -65,13 +96,14 @@ def _read_mart_rows(query: str) -> Iterator[dict]:
 
     import snowflake.connector
 
+    creds = _dlt_destination_creds("snowflake")
     with snowflake.connector.connect(
-        account=os.environ.get("DPF_SNOWFLAKE_ACCOUNT", ""),
-        user=os.environ.get("DPF_SNOWFLAKE_USER", ""),
-        password=os.environ.get("DPF_SNOWFLAKE_PASSWORD", ""),
-        warehouse=os.environ.get("DPF_SNOWFLAKE_WAREHOUSE", ""),
-        database=os.environ.get("DPF_SNOWFLAKE_DATABASE", ""),
-        role=os.environ.get("DPF_SNOWFLAKE_ROLE", ""),
+        account=os.environ.get("DPF_SNOWFLAKE_ACCOUNT") or str(creds.get("host") or ""),
+        user=os.environ.get("DPF_SNOWFLAKE_USER") or str(creds.get("username") or ""),
+        password=os.environ.get("DPF_SNOWFLAKE_PASSWORD") or str(creds.get("password") or ""),
+        warehouse=os.environ.get("DPF_SNOWFLAKE_WAREHOUSE") or str(creds.get("warehouse") or ""),
+        database=os.environ.get("DPF_SNOWFLAKE_DATABASE") or str(creds.get("database") or ""),
+        role=os.environ.get("DPF_SNOWFLAKE_ROLE") or str(creds.get("role") or ""),
     ) as conn:
         with conn.cursor() as cur:
             cur.execute(query)
@@ -82,10 +114,28 @@ def _read_mart_rows(query: str) -> Iterator[dict]:
 
     from google.cloud import bigquery
 
-    client = bigquery.Client(
-        project=os.environ.get("DPF_BQ_PROJECT") or None,
-        location=os.environ.get("DPF_BQ_LOCATION") or None,
-    )
+    creds = _dlt_destination_creds("bigquery")
+    bq_kwargs: dict[str, Any] = {
+        "project": os.environ.get("DPF_BQ_PROJECT") or creds.get("project_id") or None,
+        "location": os.environ.get("DPF_BQ_LOCATION") or creds.get("location") or None,
+    }
+    if (
+        not os.environ.get("GOOGLE_APPLICATION_CREDENTIALS")
+        and creds.get("client_email")
+        and creds.get("private_key")
+    ):
+        from google.oauth2 import service_account
+
+        bq_kwargs["credentials"] = service_account.Credentials.from_service_account_info(
+            {
+                "type": "service_account",
+                "project_id": bq_kwargs["project"] or "",
+                "private_key": creds["private_key"],
+                "client_email": creds["client_email"],
+                "token_uri": creds.get("token_uri", "https://oauth2.googleapis.com/token"),
+            }
+        )
+    client = bigquery.Client(**bq_kwargs)
     job = client.query(query)
     rows_iter = job.result()
     cols = [field.name for field in rows_iter.schema]
@@ -128,7 +178,7 @@ def run_export() -> None:
         dest_{{ loop.index }} = dlt.destinations.filesystem(bucket_url=str(export_dir))
 {% endif %}
     else:
-        dest_{{ loop.index }} = os.environ.get("DPF_EXPORT_DESTINATION", "{{ target.destination }}")
+        dest_{{ loop.index }} = os.environ.get("DPF_EXPORT_DESTINATION", "{{ target.dlt_destination }}")
 {% endif %}
 
     pipeline_{{ loop.index }} = dlt.pipeline(
