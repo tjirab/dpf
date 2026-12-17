@@ -15,10 +15,27 @@ _HEADER_RE = re.compile(
     r"^(?:(?:#|--)\s+DO NOT EDIT - Managed by dpf \(sha256:([0-9a-f]{64})\)"
     r"|<!-- DO NOT EDIT - Managed by dpf \(sha256:([0-9a-f]{64})\) -->)\n"
 )
+_JSON_HEADER_RE = re.compile(
+    r'^\{\n  "\$comment": "DO NOT EDIT - Managed by dpf \(sha256:([0-9a-f]{64})\)"(,?)\n'
+)
 
 
 def _header_digest(match: re.Match[str]) -> str:
     return match.group(1) or match.group(2)
+
+
+def _parse_managed_content(text: str) -> tuple[str, str] | None:
+    """Return `(recorded_sha256, normalized_body)` if text has a managed header."""
+    match = _HEADER_RE.match(text)
+    if match:
+        return _header_digest(match), text[match.end() :]
+    json_match = _JSON_HEADER_RE.match(text)
+    if json_match:
+        digest = json_match.group(1)
+        rest = text[json_match.end() :]
+        body = "{\n" + rest if json_match.group(2) else "{}\n"
+        return digest, body
+    return None
 _IGNORED_SCAN_DIRS = frozenset(
     {
         ".git",
@@ -117,31 +134,45 @@ def render_file_content(spec: FileSpec) -> str:
     digest = _compute_sha256(body)
     if spec.relative_path.suffix == ".html":
         return f"<!-- DO NOT EDIT - Managed by dpf (sha256:{digest}) -->\n{body}"
+    if spec.relative_path.suffix == ".json":
+        comment_prop = f'  "$comment": "DO NOT EDIT - Managed by dpf (sha256:{digest})"'
+        if body == "{}\n":
+            return f"{{\n{comment_prop}\n}}\n"
+        if body.startswith("{\n"):
+            return f"{{\n{comment_prop},\n{body[2:]}"
     prefix = _comment_prefix(spec.relative_path)
     return f"{prefix} DO NOT EDIT - Managed by dpf (sha256:{digest})\n{body}"
 
 
 def strip_managed_header(text: str) -> tuple[str, int]:
     """Strip the leading dpf managed header if present and return (new_text, count)."""
-    return _HEADER_RE.subn("", text, count=1)
+    parsed = _parse_managed_content(text)
+    if parsed is not None:
+        return parsed[1], 1
+    return text, 0
 
 
 def _read_managed_header(file_path: Path) -> re.Match[str] | None:
     try:
         with file_path.open("rb") as fh:
             first_line = fh.readline(512).decode("utf-8")
+            match = _HEADER_RE.match(first_line)
+            if match is not None:
+                return match
+            if first_line == "{\n":
+                second_line = fh.readline(512).decode("utf-8")
+                return _JSON_HEADER_RE.match(first_line + second_line)
     except (OSError, UnicodeDecodeError):
         return None
-    return _HEADER_RE.match(first_line)
+    return None
 
 
 def _local_edit_reason(content: str) -> str | None:
     """Return a conflict reason when an existing managed file was locally modified."""
-    match = _HEADER_RE.match(content)
-    if not match:
+    parsed = _parse_managed_content(content)
+    if not parsed:
         return "Missing dpf managed header (file was modified or overwritten)"
-    recorded_hash = _header_digest(match)
-    actual_body = content[match.end() :]
+    recorded_hash, actual_body = parsed
     if _compute_sha256(actual_body) != recorded_hash:
         return "Managed file was manually edited (checksum mismatch)"
     return None
@@ -184,8 +215,8 @@ def find_orphaned_managed_files(
                 continue
             try:
                 full_text = file_path.read_text(encoding="utf-8")
-                body = full_text[match.end() :]
-                checksum_ok = _compute_sha256(body) == _header_digest(match)
+                parsed = _parse_managed_content(full_text)
+                checksum_ok = bool(parsed and _compute_sha256(parsed[1]) == parsed[0])
             except (OSError, UnicodeDecodeError):
                 checksum_ok = False
             reason = (
@@ -314,8 +345,8 @@ def check_managed_drift(root: Path, specs: list[FileSpec]) -> list[DriftIssue]:
             continue
 
         actual = target.read_text(encoding="utf-8")
-        match = _HEADER_RE.match(actual)
-        if not match:
+        parsed = _parse_managed_content(actual)
+        if not parsed:
             issues.append(
                 DriftIssue(
                     spec.relative_path,
@@ -325,8 +356,7 @@ def check_managed_drift(root: Path, specs: list[FileSpec]) -> list[DriftIssue]:
             )
             continue
 
-        recorded_hash = _header_digest(match)
-        actual_body = actual[match.end() :]
+        recorded_hash, actual_body = parsed
         if _compute_sha256(actual_body) != recorded_hash:
             issues.append(
                 DriftIssue(

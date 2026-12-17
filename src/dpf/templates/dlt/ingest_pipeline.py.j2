@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-{% if verified_sources %}
 import importlib
-{% endif %}
+import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 import dlt
 
@@ -36,6 +36,7 @@ def build_resources() -> list:
 
 DEFAULT_DB_PATH = PRODUCT_ROOT / "local_data" / "warehouse.duckdb"
 DATASET_NAME = "{{ dataset_name }}"
+{% include "_partials/secret_hooks.py.j2" %}
 
 
 def run_ingest() -> None:
@@ -46,6 +47,7 @@ def run_ingest() -> None:
         destination = dlt.destinations.duckdb(str(db_path))
     else:
         destination = os.environ.get("DPF_PROD_ENGINE", "{{ prod_engine }}")
+        _load_secret_provider(destination)
 
     pipeline = dlt.pipeline(
         pipeline_name="{{ pipeline_name }}",

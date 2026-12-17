@@ -31,6 +31,7 @@ def test_all_prod_engine_readers_across_export_bi_and_api(tmp_path: Path) -> Non
         "motherduck": ("DPF_MOTHERDUCK_DATABASE", "duckdb.connect"),
         "snowflake": ("import snowflake.connector", "DPF_SNOWFLAKE_ACCOUNT"),
         "bigquery": ("from google.cloud import bigquery", "DPF_BQ_PROJECT"),
+        "databricks": ("from databricks import sql", "DPF_DATABRICKS_HOST"),
     }
 
     for engine, (marker_a, marker_b) in expected_markers.items():

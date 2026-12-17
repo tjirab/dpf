@@ -18,6 +18,8 @@ defaults:
   packageManager: uv
   localEngine: duckdb
   prodEngine: snowflake
+  prodAuth: auto
+  secretProvider: env
   dpfVersion: null
   productsDir: products
 providers:
@@ -48,6 +50,7 @@ policies:
   generateCodeowners: true
   generateDagster: false
   generateCatalog: false
+  generateContracts: false
   allowedExportDestinations: null
 ```
 
@@ -59,7 +62,9 @@ policies:
 | `defaults` | `python` | `str` | `"3.12"` | Minimum Python version (`requires-python`) for workspace packages. |
 | `defaults` | `packageManager` | `"uv"` | `"uv"` | Workspace package manager. |
 | `defaults` | `localEngine` | `"duckdb"` | `"duckdb"` | Local development warehouse engine. |
-| `defaults` | `prodEngine` | `"snowflake" \| "bigquery" \| "postgres" \| "motherduck"` | `"snowflake"` | Production warehouse target compiled into `ingest`, `transform`, `export`, `bi`, and `api` templates. |
+| `defaults` | `prodEngine` | `"snowflake" \| "bigquery" \| "postgres" \| "motherduck" \| "databricks"` | `"snowflake"` | Production warehouse target compiled into `ingest`, `transform`, `export`, `bi`, and `api` templates. |
+| `defaults` | `prodAuth` | `"auto" \| "password" \| "key_pair" \| "oidc"` | `"auto"` | Production warehouse authentication mode (enables key-pair/OIDC templates and runtime auth selection). |
+| `defaults` | `secretProvider` | `"env" \| "aws_secrets_manager" \| "gcp_secret_manager" \| "vault"` | `"env"` | Secret-provider hook backend hydrated before prod warehouse reads/writes (`DPF_SECRET_PROVIDER` / `DPF_SECRET_HOOK`). |
 | `defaults` | `dpfVersion` | `str \| null` | `null` | Optional PEP 508 specifier, version, VCS/file URL, or path added to root `[dependency-groups].dev`. When `null`, CI installs `dpf` via `uv tool install`. |
 | `defaults` | `productsDir` | `str` | `"products"` | Relative directory root scanned for `data-product.yaml` manifests (use `"."` for brownfield repos where projects live at the repo root or custom subdirectories). |
 | `providers` | `<capability>.allowed` | `list[str]` (min 1) | builtin provider | Allow-listed provider names for `ingestion`, `transformation`, `export`, `bi`, and `api`. |
@@ -75,6 +80,7 @@ policies:
 | `policies` | `generateCodeowners` | `bool` | `true` | Emit `.github/CODEOWNERS` mapping product paths to `metadata.owner`. |
 | `policies` | `generateDagster` | `bool` | `false` | Emit `orchestration/dagster_definitions.py` via `DagsterWorkspaceProvider`. |
 | `policies` | `generateCatalog` | `bool` | `false` | Emit `catalog/catalog.yaml`, `catalog/CATALOG.md`, and `catalog/index.html` via `CatalogWorkspaceProvider`. |
+| `policies` | `generateContracts` | `bool` | `false` | Emit `contracts/contracts.yaml`, `contracts/openapi.yaml`, and `contracts/schemas/*.schema.json` via `ContractExporterWorkspaceProvider`. |
 | `policies` | `allowedExportDestinations` | `list[str] \| null` | `null` | Optional allow-list restricting `export.targets[].destination`. |
 | `policies` | `enforcement` | `dict[str, "warn" \| "ratchet" \| "error"]` | `{}` | Per-rule enforcement tier (`warn`: report only, `ratchet`: grandfather `.dpf-baseline.json` entries and fail on new violations, `error`: always fail CI). |
 | `waivers` | `waivers` | `list[PolicyWaiver]` | `[]` | Platform-level time-boxed policy waivers (`rule`, `reason`, `expires`, optional `scope`). |

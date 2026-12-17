@@ -112,27 +112,32 @@ def build_mart_registry_entries(
     base: Path,
 ) -> list[tuple[str, str]]:
     """Build `(mart_id, repr(metadata))` pairs for BI/API generated mart registries."""
-    return [
-        (
-            f"{mart.schema_name}.{mart.name}",
-            repr(
-                {
-                    "id": f"{mart.schema_name}.{mart.name}",
-                    "schema": mart.schema_name,
-                    "name": mart.name,
-                    "columns": list(mart.columns.keys()),
-                    "unique_key": mart.unique_key,
-                    "not_null": mart.not_null,
-                    "local_duckdb": (
-                        f"{mart.product_path}/local_data/warehouse.duckdb"
-                        if mart.product_path
-                        else f"{base.as_posix()}/local_data/warehouse.duckdb"
-                    ),
-                }
-            ),
+    entries: list[tuple[str, str]] = []
+    base_posix = base.as_posix()
+    for mart in marts:
+        target_db = (
+            f"{mart.product_path}/local_data/warehouse.duckdb"
+            if mart.product_path
+            else f"{base_posix}/local_data/warehouse.duckdb"
         )
-        for mart in marts
-    ]
+        entries.append(
+            (
+                f"{mart.schema_name}.{mart.name}",
+                repr(
+                    {
+                        "id": f"{mart.schema_name}.{mart.name}",
+                        "schema": mart.schema_name,
+                        "name": mart.name,
+                        "columns": list(mart.columns.keys()),
+                        "unique_key": mart.unique_key,
+                        "not_null": mart.not_null,
+                        "local_duckdb": target_db,
+                        "local_duckdb_rel": posixpath.relpath(target_db, base_posix),
+                    }
+                ),
+            )
+        )
+    return entries
 
 
 @dataclass

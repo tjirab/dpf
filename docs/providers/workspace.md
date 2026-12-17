@@ -39,3 +39,11 @@ Enabled by setting `policies.generateCatalog: true` in `platform.yaml`:
 - Emits `[MANAGED]` `catalog/catalog.yaml` (machine-readable platform, products, datasets, marts, export targets, and lineage edges).
 - Emits `[MANAGED]` `catalog/CATALOG.md` (human-readable Markdown inventory + Mermaid lineage graph).
 - Emits `[MANAGED]` `catalog/index.html` (self-contained interactive HTML & SVG catalog explorer, also generated/served on demand via `dpf explore`).
+
+### `ContractExporterWorkspaceProvider` (`contracts`)
+
+Enabled by setting `policies.generateContracts: true` in `platform.yaml`:
+
+- Emits `[MANAGED]` `contracts/contracts.yaml` (BI-neutral semantic & data contract catalog across all exposed marts for Looker, Hex, Power BI, Tableau, and governance tools).
+- Emits `[MANAGED]` `contracts/schemas/<schema>.<mart>.schema.json` (valid JSON Schema Draft 2020-12 definitions per mart with `$comment` SHA-256 drift headers).
+- Emits `[MANAGED]` `contracts/openapi.yaml` (OpenAPI 3.1.0 specification covering `/marts` and per-mart read endpoints).

@@ -39,6 +39,7 @@ codeowners = "dpf.providers.workspace:CodeownersWorkspaceProvider"
 dagster = "dpf.providers.extensions:DagsterWorkspaceProvider"
 catalog = "dpf.providers.extensions:CatalogWorkspaceProvider"
 tff = "dpf.providers.extensions:TffWorkspaceProvider"
+contracts = "dpf.providers.extensions:ContractExporterWorkspaceProvider"
 
 [project.entry-points."dpf.policies"]
 capability_fitness = "dpf.policy:CapabilityFitnessPolicyRule"

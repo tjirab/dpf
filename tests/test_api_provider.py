@@ -248,6 +248,7 @@ def test_fastapi_provider_end_to_end_cli_status_info_and_prune(tmp_path: Path) -
     main_py = (serving_dir / "api" / "main.py").read_text(encoding="utf-8")
     ast.parse(marts_py, filename="dpf_marts.py")
     ast.parse(main_py, filename="main.py")
+    assert "parents[4]" not in marts_py
     assert "API_PORT = 8080" in marts_py
     assert "Invoices Serving API" in main_py
 
@@ -349,3 +350,247 @@ def test_fastapi_provider_end_to_end_cli_status_info_and_prune(tmp_path: Path) -
     assert runner.invoke(main, ["sync", "--prune", "--path", str(repo)]).exit_code == 0
     assert not (repo / "products" / "billing" / "invoices" / "api" / "dpf_marts.py").exists()
     assert runner.invoke(main, ["check", "--strict", "--path", str(repo)]).exit_code == 0
+
+
+def test_dpf_marts_container_paths_and_contract_exporter_e2e(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = CliRunner()
+    repo = tmp_path / "monorepo"
+    assert (
+        runner.invoke(
+            main,
+            [
+                "init",
+                "acme",
+                "--path",
+                str(repo),
+                "--prod-engine",
+                "databricks",
+                "--secret-provider",
+                "vault",
+            ],
+        ).exit_code
+        == 0
+    )
+
+    plat_path = repo / "platform.yaml"
+    plat = yaml.safe_load(plat_path.read_text(encoding="utf-8"))
+    plat["policies"]["generateContracts"] = True
+    plat_path.write_text(yaml.safe_dump(plat, sort_keys=False), encoding="utf-8")
+
+    _write_manifest(
+        repo,
+        "billing",
+        "invoices",
+        {
+            "apiVersion": "dpf.dev/v1alpha1",
+            "kind": "DataProduct",
+            "metadata": {
+                "name": "invoices",
+                "domain": "billing",
+                "owner": "@acme/billing",
+                "tags": ["core"],
+            },
+            "capabilities": {
+                "transformation": {
+                    "provider": "sqlmesh",
+                    "marts": [
+                        {
+                            "name": "mart_invoices",
+                            "contract": {"uniqueKey": ["id"], "notNull": ["id"]},
+                        }
+                    ],
+                },
+                "bi": {"provider": "streamlit"},
+            },
+        },
+    )
+    _write_manifest(
+        repo,
+        "serving",
+        "invoices_api",
+        {
+            "apiVersion": "dpf.dev/v1alpha1",
+            "kind": "DataProduct",
+            "metadata": {
+                "name": "invoices_api",
+                "domain": "serving",
+                "owner": "@acme/serving",
+                "tags": ["api"],
+            },
+            "consumes": ["billing/invoices.mart_invoices"],
+            "capabilities": {"api": {"provider": "fastapi"}},
+        },
+    )
+
+    assert runner.invoke(main, ["sync", "--path", str(repo)]).exit_code == 0
+    assert runner.invoke(main, ["check", "--strict", "--path", str(repo)]).exit_code == 0
+
+    # Secret provider dependency registered on serving product
+    serving_toml = tomllib.loads(
+        (repo / "products" / "serving" / "invoices_api" / "pyproject.toml").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert "hvac>=2.1.0" in serving_toml["project"]["optional-dependencies"]["prod"]
+
+    # Container-safe path resolution with shallow __file__ (no parents[4] IndexError)
+    marts_py = (repo / "products" / "serving" / "invoices_api" / "api" / "dpf_marts.py").read_text(
+        encoding="utf-8"
+    )
+    assert "parents[4]" not in marts_py
+
+    class _FakeRel:
+        description = [("id",)]
+
+        def fetchall(self):
+            return [("c_1",)]
+
+    class _FakeDuckConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, query: str):
+            return _FakeRel()
+
+    duck_paths: list[str] = []
+    fake_duckdb = types.ModuleType("duckdb")
+    fake_duckdb.connect = lambda path, **kw: (duck_paths.append(path), _FakeDuckConn())[1]  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "duckdb", fake_duckdb)
+
+    container_ns: dict = {"__file__": "/app/api/dpf_marts.py"}
+    exec(compile(marts_py, "dpf_marts.py", "exec"), container_ns)
+
+    # 1. DPF_WORKSPACE_ROOT resolution
+    upstream_db = repo / "products" / "billing" / "invoices" / "local_data" / "warehouse.duckdb"
+    upstream_db.parent.mkdir(parents=True, exist_ok=True)
+    upstream_db.write_text("stub", encoding="utf-8")
+    monkeypatch.setenv("DPF_ENV", "local")
+    monkeypatch.delenv("DPF_LOCAL_DUCKDB_PATH", raising=False)
+    monkeypatch.delenv("DPF_UPSTREAM_BILLING_INVOICES_DUCKDB", raising=False)
+    monkeypatch.setenv("DPF_WORKSPACE_ROOT", str(repo))
+    cols, rows = container_ns["load_mart"]("billing_invoices.mart_invoices")
+    assert cols == ["id"] and rows == [("c_1",)]
+    assert duck_paths[-1] == str(upstream_db)
+
+    # 2. DPF_UPSTREAM_<SCHEMA>_DUCKDB override
+    custom_up = tmp_path / "custom_up.duckdb"
+    custom_up.write_text("stub", encoding="utf-8")
+    monkeypatch.setenv("DPF_UPSTREAM_BILLING_INVOICES_DUCKDB", str(custom_up))
+    container_ns["load_mart"]("billing_invoices.mart_invoices")
+    assert duck_paths[-1] == str(custom_up)
+
+    # 3. Local container fallback (<PRODUCT_ROOT>/local_data/warehouse.duckdb)
+    monkeypatch.delenv("DPF_UPSTREAM_BILLING_INVOICES_DUCKDB", raising=False)
+    monkeypatch.setenv("DPF_WORKSPACE_ROOT", str(tmp_path / "empty_ws"))
+    app_dir = tmp_path / "app"
+    local_container_db = app_dir / "local_data" / "warehouse.duckdb"
+    local_container_db.parent.mkdir(parents=True, exist_ok=True)
+    local_container_db.write_text("stub", encoding="utf-8")
+    shallow_ns: dict = {"__file__": str(app_dir / "api" / "dpf_marts.py")}
+    exec(compile(marts_py, "dpf_marts.py", "exec"), shallow_ns)
+    shallow_ns["load_mart"]("billing_invoices.mart_invoices")
+    assert duck_paths[-1] == str(local_container_db)
+
+    # 4. ContractExporterWorkspaceProvider outputs (YAML, JSON Schema, OpenAPI)
+    contracts_yaml = yaml.safe_load(
+        (repo / "contracts" / "contracts.yaml").read_text(encoding="utf-8")
+    )
+    assert contracts_yaml["contractVersion"] == "1.0.0"
+    assert contracts_yaml["platform"]["prodEngine"] == "databricks"
+    assert len(contracts_yaml["marts"]) == 1
+    assert contracts_yaml["marts"][0]["id"] == "billing_invoices.mart_invoices"
+
+    schema_file = repo / "contracts" / "schemas" / "billing_invoices.mart_invoices.schema.json"
+    schema_json = json.loads(schema_file.read_text(encoding="utf-8"))
+    assert schema_json["$schema"] == "https://json-schema.org/draft/2020-12/schema"
+    assert schema_json["$comment"].startswith("DO NOT EDIT - Managed by dpf")
+    assert schema_json["required"] == ["id"]
+    assert schema_json["properties"]["id"] == {"type": "string"}
+
+    openapi_yaml = yaml.safe_load(
+        (repo / "contracts" / "openapi.yaml").read_text(encoding="utf-8")
+    )
+    assert openapi_yaml["openapi"] == "3.1.0"
+    assert "/marts/billing_invoices.mart_invoices" in openapi_yaml["paths"]
+    assert "billing_invoices.mart_invoices" in openapi_yaml["components"]["schemas"]
+
+    # Manual JSON edit triggers checksum mismatch in dpf check
+    schema_file.write_text(
+        schema_file.read_text(encoding="utf-8").replace('"string"', '"integer"'),
+        encoding="utf-8",
+    )
+    drift_res = runner.invoke(main, ["check", "--path", str(repo)])
+    assert drift_res.exit_code != 0
+    assert "checksum mismatch" in drift_res.output
+
+    # Disabling generateContracts + sync --prune removes contracts/ cleanly
+    plat["policies"]["generateContracts"] = False
+    plat_path.write_text(yaml.safe_dump(plat, sort_keys=False), encoding="utf-8")
+    assert runner.invoke(main, ["sync", "--prune", "--path", str(repo)]).exit_code == 0
+    assert not (repo / "contracts").exists()
+
+    # Unit-test SQL type mapping in ContractExporterWorkspaceProvider
+    from dpf.ir import WorkspaceIR
+    from dpf.providers.extensions import ContractExporterWorkspaceProvider
+
+    plat_obj = PlatformConfig.model_validate(
+        {"metadata": {"name": "acme"}, "policies": {"generateContracts": True}}
+    )
+    dp_types = DataProduct.model_validate(
+        {
+            "metadata": {"name": "metrics", "domain": "bi", "owner": "@t", "tags": ["a"]},
+            "capabilities": {
+                "transformation": {
+                    "marts": [{"name": "mart_metrics", "contract": {"uniqueKey": ["id"]}}]
+                }
+            },
+        }
+    )
+    wir = WorkspaceIR(
+        platform=plat_obj,
+        products=[
+            ProductIR(
+                manifest=dp_types,
+                product_path=Path("products/bi/metrics"),
+                exposed_marts=[
+                    ExposedMart(
+                        schema_name="bi_metrics",
+                        name="mart_metrics",
+                        unique_key=["id"],
+                        not_null=["amount"],
+                        columns={
+                            "id": "BIGINT",
+                            "amount": "DECIMAL(10,2)",
+                            "active": "BOOLEAN",
+                            "dt": "DATE",
+                            "ts": "TIMESTAMP",
+                            "label": "TEXT",
+                        },
+                    )
+                ],
+            )
+        ],
+    )
+    exported = {
+        f.relative_path.as_posix(): f.content
+        for f in ContractExporterWorkspaceProvider().resolve(wir)
+    }
+    typed_schema = json.loads(exported["contracts/schemas/bi_metrics.mart_metrics.schema.json"])
+    assert typed_schema["properties"] == {
+        "id": {"type": "integer"},
+        "amount": {"type": "number"},
+        "active": {"type": "boolean"},
+        "dt": {"type": "string", "format": "date"},
+        "ts": {"type": "string", "format": "date-time"},
+        "label": {"type": "string"},
+    }
+
+    # plugins command lists contracts provider
+    plugins_res = runner.invoke(main, ["plugins", "--json"])
+    assert plugins_res.exit_code == 0
+    assert any(p["name"] == "contracts" for p in json.loads(plugins_res.output)["plugins"])

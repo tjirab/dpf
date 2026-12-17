@@ -201,6 +201,8 @@ def _build_workspace_metadata(
         "api_version": platform.api_version,
         "defaults": {
             "prod_engine": platform.defaults.prod_engine,
+            "prod_auth": platform.defaults.prod_auth,
+            "secret_provider": platform.defaults.secret_provider,
             "local_engine": platform.defaults.local_engine,
             "python": platform.defaults.python,
             "package_manager": platform.defaults.package_manager,
@@ -241,6 +243,7 @@ def _build_workspace_metadata(
             "generate_codeowners": platform.policies.generate_codeowners,
             "generate_dagster": platform.policies.generate_dagster,
             "generate_catalog": platform.policies.generate_catalog,
+            "generate_contracts": platform.policies.generate_contracts,
             "fitness_functions": {
                 "enabled": platform.policies.fitness_functions.enabled,
                 "fail_under": platform.policies.fitness_functions.fail_under,

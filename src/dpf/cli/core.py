@@ -30,10 +30,24 @@ from dpf.ux import (
 @with_path_option(help_text="Directory to initialize.")
 @click.option(
     "--prod-engine",
-    type=click.Choice(["snowflake", "bigquery", "postgres", "motherduck"]),
+    type=click.Choice(["snowflake", "bigquery", "postgres", "motherduck", "databricks"]),
     default="snowflake",
     show_default=True,
     help="Production data warehouse engine.",
+)
+@click.option(
+    "--prod-auth",
+    type=click.Choice(["auto", "password", "key_pair", "oidc"]),
+    default="auto",
+    show_default=True,
+    help="Production warehouse authentication mode.",
+)
+@click.option(
+    "--secret-provider",
+    type=click.Choice(["env", "aws_secrets_manager", "gcp_secret_manager", "vault"]),
+    default="env",
+    show_default=True,
+    help="Production secret-provider hook backend.",
 )
 @click.option(
     "--transform-engine",
@@ -81,6 +95,8 @@ def init(
     name: str,
     root_dir: Path,
     prod_engine: str,
+    prod_auth: str,
+    secret_provider: str,
     transform_engine: str,
     allow_transform_engines: tuple[str, ...],
     dpf_version: str | None,
@@ -145,6 +161,7 @@ def init(
                 "generate_codeowners",
                 "generate_dagster",
                 "generate_catalog",
+                "generate_contracts",
                 "require_owner",
                 "require_domain_tag",
                 "require_mart_contracts",
@@ -154,7 +171,12 @@ def init(
 
     config = PlatformConfig(
         metadata=PlatformMetadata(name=name),
-        defaults=PlatformDefaults(prod_engine=prod_engine, dpf_version=dpf_version),  # type: ignore[arg-type]
+        defaults=PlatformDefaults(
+            prod_engine=prod_engine,  # type: ignore[arg-type]
+            prod_auth=prod_auth,  # type: ignore[arg-type]
+            secret_provider=secret_provider,  # type: ignore[arg-type]
+            dpf_version=dpf_version,
+        ),
         providers=PlatformProviders(
             transformation=ProviderPolicy(
                 allowed=allowed_transforms,

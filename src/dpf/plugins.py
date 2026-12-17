@@ -40,6 +40,7 @@ _BUILTIN_WORKSPACE_SPECS: tuple[tuple[str, str, str], ...] = (
     ("dagster", "dpf.providers.extensions", "DagsterWorkspaceProvider"),
     ("catalog", "dpf.providers.extensions", "CatalogWorkspaceProvider"),
     ("tff", "dpf.providers.extensions", "TffWorkspaceProvider"),
+    ("contracts", "dpf.providers.extensions", "ContractExporterWorkspaceProvider"),
 )
 
 _BUILTIN_POLICY_SPECS: tuple[tuple[str, str, str], ...] = (

@@ -59,6 +59,7 @@ class SqlmeshTransformationProvider:
                 content=render_template(
                     "sqlmesh/config.yaml.j2",
                     prod_engine=prod_engine,
+                    prod_auth=platform.defaults.prod_auth,
                     dialect=transform.dialect,
                     attached_upstreams=attached_upstreams,
                 ),

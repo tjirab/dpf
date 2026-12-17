@@ -49,8 +49,8 @@ Each `IngestionSource` supports:
 | Path | Ownership | Condition | Purpose |
 | :--- | :--- | :--- | :--- |
 | `.dlt/config.toml` | `[MANAGED]` | Always | Non-secret `dlt` configuration. |
-| `.dlt/secrets.toml.example` | `[MANAGED]` | Always | Example credentials template tailored to `platform.defaults.prodEngine`. |
-| `ingest/pipeline.py` | `[MANAGED]` | Always | Pipeline entrypoint switching `local_data/warehouse.duckdb` (`DPF_ENV=local`) vs `prodEngine` (`DPF_ENV=prod`). |
+| `.dlt/secrets.toml.example` | `[MANAGED]` | Always | Example credentials template tailored to `platform.defaults.prodEngine`, `prodAuth`, and `secretProvider`. |
+| `ingest/pipeline.py` | `[MANAGED]` | Always | Pipeline entrypoint switching `local_data/warehouse.duckdb` (`DPF_ENV=local`) vs `prodEngine` (`DPF_ENV=prod`) with secret-provider hook hydration. |
 | `ingest/registry.py` | `[MANAGED]` | When any source has `type: custom` | Auto-imports and registers all `ingest/resources/<resource>.py` modules. |
 | `ingest/resources/__init__.py` | `[MANAGED]` | When any source has `type: custom` | Package marker for custom resource modules. |
 | `ingest/resources/<resource>.py` | `[SCAFFOLD]` | Per custom resource | `@dlt.resource` extractor stub with `write_disposition` and `primary_key`. |

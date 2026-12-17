@@ -1,0 +1,145 @@
+{% include "_partials/secret_hooks.py.j2" %}
+
+
+def _resolve_workspace_root() -> Path:
+    ws_override = os.environ.get("DPF_WORKSPACE_ROOT")
+    if ws_override:
+        return Path(ws_override)
+    for parent in (PRODUCT_ROOT, *PRODUCT_ROOT.parents):
+        if (parent / "platform.yaml").is_file():
+            return parent
+    return PRODUCT_ROOT
+
+
+def _resolve_local_duckdb(meta: dict[str, Any]) -> Path:
+    db_override = os.environ.get("DPF_LOCAL_DUCKDB_PATH")
+    if db_override:
+        return Path(db_override)
+    schema_env = f"DPF_UPSTREAM_{str(meta['schema']).upper()}_DUCKDB"
+    upstream_override = os.environ.get(schema_env)
+    if upstream_override:
+        return Path(upstream_override)
+    rel_candidate = (PRODUCT_ROOT / meta["local_duckdb_rel"]).resolve()
+    if rel_candidate.is_file():
+        return rel_candidate
+    ws_candidate = _resolve_workspace_root() / meta["local_duckdb"]
+    if ws_candidate.is_file():
+        return ws_candidate
+    local_candidate = PRODUCT_ROOT / "local_data" / "warehouse.duckdb"
+    if local_candidate.is_file():
+        return local_candidate
+    return rel_candidate
+
+
+def _execute_mart_query(
+    meta: dict[str, Any],
+    query: str,
+) -> tuple[list[str], list[tuple[Any, ...]]]:
+    env = os.environ.get("DPF_ENV", "local")
+    if env == "local":
+        db_path = _resolve_local_duckdb(meta)
+        if not db_path.is_file():
+            raise FileNotFoundError(f"DuckDB warehouse not found at {db_path}")
+        with duckdb.connect(str(db_path), read_only=True) as conn:
+            rel = conn.execute(query)
+            cols = [desc[0] for desc in rel.description]
+            return cols, rel.fetchall()
+
+    _load_secret_provider(PROD_ENGINE)
+
+    if PROD_ENGINE == "postgres":
+        import psycopg2
+
+        with psycopg2.connect(
+            host=os.environ.get("DPF_PG_HOST", "localhost"),
+            port=int(os.environ.get("DPF_PG_PORT", "5432")),
+            user=os.environ.get("DPF_PG_USER", ""),
+            password=os.environ.get("DPF_PG_PASSWORD", ""),
+            dbname=os.environ.get("DPF_PG_DATABASE", ""),
+        ) as conn:
+            with conn.cursor() as cur:
+                cur.execute(query)
+                cols = [desc[0] for desc in cur.description]
+                return cols, cur.fetchall()
+
+    if PROD_ENGINE == "motherduck":
+        md_db = os.environ.get("DPF_MOTHERDUCK_DATABASE", "md:analytics")
+        md_token = os.environ.get("DPF_MOTHERDUCK_TOKEN", "")
+        connect_kwargs: dict[str, Any] = {"read_only": True}
+        if md_token:
+            connect_kwargs["config"] = {"motherduck_token": md_token}
+        with duckdb.connect(md_db, **connect_kwargs) as conn:
+            rel = conn.execute(query)
+            cols = [desc[0] for desc in rel.description]
+            return cols, rel.fetchall()
+
+    if PROD_ENGINE == "snowflake":
+        import snowflake.connector
+
+        sf_kwargs: dict[str, Any] = {
+            "account": os.environ.get("DPF_SNOWFLAKE_ACCOUNT", ""),
+            "user": os.environ.get("DPF_SNOWFLAKE_USER", ""),
+            "warehouse": os.environ.get("DPF_SNOWFLAKE_WAREHOUSE", ""),
+            "database": os.environ.get("DPF_SNOWFLAKE_DATABASE", ""),
+            "role": os.environ.get("DPF_SNOWFLAKE_ROLE", ""),
+        }
+        private_key_path = os.environ.get("DPF_SNOWFLAKE_PRIVATE_KEY_PATH", "")
+        private_key = os.environ.get("DPF_SNOWFLAKE_PRIVATE_KEY", "")
+        authenticator = os.environ.get("DPF_SNOWFLAKE_AUTHENTICATOR", "")
+        sf_token = os.environ.get("DPF_SNOWFLAKE_TOKEN", "")
+        if private_key_path:
+            sf_kwargs["private_key_file"] = private_key_path
+            passphrase = os.environ.get("DPF_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE", "")
+            if passphrase:
+                sf_kwargs["private_key_file_pwd"] = passphrase
+        elif private_key:
+            sf_kwargs["private_key"] = private_key
+        elif authenticator or sf_token or PROD_AUTH == "oidc":
+            sf_kwargs["authenticator"] = authenticator or "oauth"
+            if sf_token:
+                sf_kwargs["token"] = sf_token
+        else:
+            sf_kwargs["password"] = os.environ.get("DPF_SNOWFLAKE_PASSWORD", "")
+        with snowflake.connector.connect(**sf_kwargs) as conn:
+            with conn.cursor() as cur:
+                cur.execute(query)
+                cols = [desc[0] for desc in cur.description]
+                return cols, cur.fetchall()
+
+    if PROD_ENGINE == "bigquery":
+        from google.cloud import bigquery
+
+        client = bigquery.Client(
+            project=os.environ.get("DPF_BQ_PROJECT") or None,
+            location=os.environ.get("DPF_BQ_LOCATION") or None,
+        )
+        job = client.query(query)
+        rows_iter = job.result()
+        cols = [field.name for field in rows_iter.schema]
+        return cols, [tuple(row.values()) for row in rows_iter]
+
+    if PROD_ENGINE == "databricks":
+        from databricks import sql as databricks_sql
+
+        db_kwargs: dict[str, Any] = {
+            "server_hostname": os.environ.get("DPF_DATABRICKS_HOST", ""),
+            "http_path": os.environ.get("DPF_DATABRICKS_HTTP_PATH", ""),
+            "catalog": os.environ.get("DPF_DATABRICKS_CATALOG", "main"),
+        }
+        access_token = os.environ.get("DPF_DATABRICKS_TOKEN", "")
+        if access_token:
+            db_kwargs["access_token"] = access_token
+        else:
+            db_kwargs["auth_type"] = os.environ.get("DPF_DATABRICKS_AUTH_TYPE", "databricks-oauth")
+            client_id = os.environ.get("DPF_DATABRICKS_CLIENT_ID", "")
+            client_secret = os.environ.get("DPF_DATABRICKS_CLIENT_SECRET", "")
+            if client_id and client_secret:
+                db_kwargs["oauth_client_id"] = client_id
+                db_kwargs["oauth_client_secret"] = client_secret
+        with databricks_sql.connect(**db_kwargs) as conn:
+            with conn.cursor() as cur:
+                cur.execute(query)
+                cols = [desc[0] for desc in cur.description]
+                return cols, cur.fetchall()
+
+    raise NotImplementedError(f"Prod read not configured for prodEngine='{PROD_ENGINE}'")

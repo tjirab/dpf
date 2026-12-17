@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import importlib
+import json
 import os
 from pathlib import Path
 from typing import Any
 
 import duckdb
 
-REPO_ROOT = Path(__file__).resolve().parents[4]
+PRODUCT_ROOT = Path(__file__).resolve().parent.parent
 PROD_ENGINE = "{{ prod_engine }}"
+PROD_AUTH = "{{ prod_auth }}"
 API_PORT = {{ port }}
 
 MARTS: dict[str, dict[str, Any]] = {
@@ -15,6 +18,7 @@ MARTS: dict[str, dict[str, Any]] = {
     "{{ mart_id }}": {{ mart_repr }},
 {% endfor %}
 }
+{% include "_partials/marts_runtime.py.j2" %}
 
 
 def load_mart(
@@ -28,66 +32,4 @@ def load_mart(
     query = f"SELECT * FROM {meta['schema']}.{meta['name']}"
     if limit is not None:
         query = f"{query} LIMIT {int(limit)}"
-    env = os.environ.get("DPF_ENV", "local")
-
-    if env == "local":
-        db_override = os.environ.get("DPF_LOCAL_DUCKDB_PATH")
-        db_path = Path(db_override) if db_override else (REPO_ROOT / meta["local_duckdb"])
-        if not db_path.is_file():
-            raise FileNotFoundError(f"DuckDB warehouse not found at {db_path}")
-        with duckdb.connect(str(db_path), read_only=True) as conn:
-            rel = conn.execute(query)
-            cols = [desc[0] for desc in rel.description]
-            return cols, rel.fetchall()
-
-    if PROD_ENGINE == "postgres":
-        import psycopg2
-
-        with psycopg2.connect(
-            host=os.environ.get("DPF_PG_HOST", "localhost"),
-            port=int(os.environ.get("DPF_PG_PORT", "5432")),
-            user=os.environ.get("DPF_PG_USER", ""),
-            password=os.environ.get("DPF_PG_PASSWORD", ""),
-            dbname=os.environ.get("DPF_PG_DATABASE", ""),
-        ) as conn:
-            with conn.cursor() as cur:
-                cur.execute(query)
-                cols = [desc[0] for desc in cur.description]
-                return cols, cur.fetchall()
-
-    if PROD_ENGINE == "motherduck":
-        md_db = os.environ.get("DPF_MOTHERDUCK_DATABASE", "md:analytics")
-        with duckdb.connect(md_db, read_only=True) as conn:
-            rel = conn.execute(query)
-            cols = [desc[0] for desc in rel.description]
-            return cols, rel.fetchall()
-
-    if PROD_ENGINE == "snowflake":
-        import snowflake.connector
-
-        with snowflake.connector.connect(
-            account=os.environ.get("DPF_SNOWFLAKE_ACCOUNT", ""),
-            user=os.environ.get("DPF_SNOWFLAKE_USER", ""),
-            password=os.environ.get("DPF_SNOWFLAKE_PASSWORD", ""),
-            warehouse=os.environ.get("DPF_SNOWFLAKE_WAREHOUSE", ""),
-            database=os.environ.get("DPF_SNOWFLAKE_DATABASE", ""),
-            role=os.environ.get("DPF_SNOWFLAKE_ROLE", ""),
-        ) as conn:
-            with conn.cursor() as cur:
-                cur.execute(query)
-                cols = [desc[0] for desc in cur.description]
-                return cols, cur.fetchall()
-
-    if PROD_ENGINE == "bigquery":
-        from google.cloud import bigquery
-
-        client = bigquery.Client(
-            project=os.environ.get("DPF_BQ_PROJECT") or None,
-            location=os.environ.get("DPF_BQ_LOCATION") or None,
-        )
-        job = client.query(query)
-        rows_iter = job.result()
-        cols = [field.name for field in rows_iter.schema]
-        return cols, [tuple(row.values()) for row in rows_iter]
-
-    raise NotImplementedError(f"Prod API read not configured for prodEngine='{PROD_ENGINE}'")
+    return _execute_mart_query(meta, query)
