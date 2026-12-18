@@ -158,7 +158,7 @@ def test_ci_workflow_dpf_check_and_affected_in_fresh_synthesized_workspace(tmp_p
     # Install workspace dependencies (including dpf) and run CI workflow commands via `uv run`
     clean_env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
     sync_proc = subprocess.run(
-        ["uv", "sync", "--offline"],
+        ["uv", "sync", "--offline", "--reinstall-package", "dpf"],
         cwd=repo,
         env=clean_env,
         capture_output=True,
@@ -166,7 +166,7 @@ def test_ci_workflow_dpf_check_and_affected_in_fresh_synthesized_workspace(tmp_p
     )
     if sync_proc.returncode != 0:
         sync_proc = subprocess.run(
-            ["uv", "sync"],
+            ["uv", "sync", "--reinstall-package", "dpf"],
             cwd=repo,
             env=clean_env,
             capture_output=True,
@@ -840,3 +840,57 @@ def test_product_workflow_databricks_dbt_auth_type_scoping() -> None:
         if s.get("name") == "Transform with dbt (billing/invoices)"
     )
     assert "env" not in dbt_pw_step
+
+
+@pytest.mark.parametrize("products_dir", ["products", "data_products", "."])
+@pytest.mark.parametrize("tff_enabled", [False, True])
+def test_dpf_check_workflow_full_checkout_and_safe_env_binding(
+    products_dir: str,
+    tff_enabled: bool,
+) -> None:
+    from dpf.engine import resolve_workspace
+    from dpf.models import PlatformConfig
+
+    platform = PlatformConfig.model_validate(
+        {
+            "metadata": {"name": "acme"},
+            "defaults": {"productsDir": products_dir},
+            "policies": {"fitnessFunctions": {"enabled": tff_enabled}},
+        }
+    )
+    _, specs = resolve_workspace(platform, [])
+    by_path = {s.relative_path.as_posix(): s.content for s in specs}
+    workflow = yaml.safe_load(by_path[".github/workflows/dpf-check.yml"])
+
+    for job_name in ("check", "test-affected"):
+        steps = workflow["jobs"][job_name]["steps"]
+        checkout_step = next(s for s in steps if s.get("uses") == "actions/checkout@v4")
+        assert checkout_step.get("with") == {"fetch-depth": 0}
+        for step in steps:
+            assert "${{" not in step.get("run", "")
+
+    affected_steps = workflow["jobs"]["test-affected"]["steps"]
+    dev_step = next(
+        s for s in affected_steps if s.get("name", "").startswith("Run local dev verification")
+    )
+    assert dev_step["env"] == {"PRODUCT": "${{ matrix.product }}"}
+    assert dev_step["run"] == 'uv run dpf dev "$PRODUCT"'
+
+    expected_prefix = "" if products_dir == "." else f"{products_dir}/"
+    tff_check_steps = [s for s in affected_steps if s.get("id") == "tff-check"]
+    tff_action_steps = [s for s in affected_steps if s.get("uses") == "tjirab/tff@v1"]
+    if tff_enabled:
+        assert len(tff_check_steps) == 1
+        assert tff_check_steps[0]["env"] == {"PRODUCT": "${{ matrix.product }}"}
+        assert (
+            f'"{expected_prefix}$PRODUCT/transform/fitness_functions.yaml"'
+            in tff_check_steps[0]["run"]
+        )
+        assert len(tff_action_steps) == 1
+        assert (
+            tff_action_steps[0]["with"]["project"]
+            == f"{expected_prefix}${{{{ matrix.product }}}}/transform"
+        )
+    else:
+        assert tff_check_steps == []
+        assert tff_action_steps == []

@@ -45,6 +45,8 @@ jobs:
         product: ${{ "{{" }} fromJson(needs.check.outputs.products) {{ "}}" }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@v5
       - run: uv sync --frozen
 {% if not dpf_in_dev %}
@@ -52,12 +54,16 @@ jobs:
         run: uv tool install dpf
 {% endif %}
       - name: Run local dev verification for ${{ "{{" }} matrix.product {{ "}}" }}
-        run: uv run dpf dev "${{ "{{" }} matrix.product {{ "}}" }}"
+        env:
+          PRODUCT: ${{ "{{" }} matrix.product {{ "}}" }}
+        run: uv run dpf dev "$PRODUCT"
 {% if tff_enabled %}
       - name: Check if transformation fitness functions apply
         id: tff-check
+        env:
+          PRODUCT: ${{ "{{" }} matrix.product {{ "}}" }}
         run: |
-          if [ -f "{{ products_prefix }}${{ "{{" }} matrix.product {{ "}}" }}/transform/fitness_functions.yaml" ]; then
+          if [ -f "{{ products_prefix }}$PRODUCT/transform/fitness_functions.yaml" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
