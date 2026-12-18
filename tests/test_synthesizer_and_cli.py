@@ -129,3 +129,57 @@ def test_conftest_fixtures_smoke(dpf_product_repo: tuple[DpfCli, Path]) -> None:
     assert "type: postgres" in (product_dir / "transform" / "config.yaml").read_text(
         encoding="utf-8"
     )
+
+
+def test_synthesizer_json_managed_headers_drift_and_orphans(tmp_path: Path) -> None:
+    import json
+
+    from dpf.ir import FileOwnership, FileSpec
+    from dpf.synthesizer import (
+        SyncActionKind,
+        apply_sync_plan,
+        check_managed_drift,
+        compute_sync_plan,
+        find_orphaned_managed_files,
+        render_file_content,
+        strip_managed_header,
+    )
+
+    # Empty JSON object round-trip
+    empty_spec = FileSpec(Path("contracts/empty.schema.json"), "{}", FileOwnership.MANAGED)
+    rendered_empty = render_file_content(empty_spec)
+    assert json.loads(rendered_empty)["$comment"].startswith("DO NOT EDIT - Managed by dpf")
+    assert strip_managed_header(rendered_empty) == ("{}\n", 1)
+
+    # Non-empty JSON object round-trip, drift, conflict, and orphan detection
+    body = json.dumps({"type": "object", "properties": {"id": {"type": "string"}}}, indent=2)
+    spec = FileSpec(Path("contracts/schemas/a.schema.json"), body, FileOwnership.MANAGED)
+    rendered = render_file_content(spec)
+    parsed = json.loads(rendered)
+    assert parsed["type"] == "object"
+    assert strip_managed_header(rendered) == (body + "\n", 1)
+    assert strip_managed_header('{"plain": true}\n') == ('{"plain": true}\n', 0)
+
+    apply_sync_plan(tmp_path, compute_sync_plan(tmp_path, [spec]))
+    assert check_managed_drift(tmp_path, [spec]) == []
+
+    # Manual JSON edit triggers checksum mismatch in both check and sync plan
+    target = tmp_path / "contracts" / "schemas" / "a.schema.json"
+    edited = rendered.replace('"string"', '"integer"')
+    target.write_text(edited, encoding="utf-8")
+    issues = check_managed_drift(tmp_path, [spec])
+    assert len(issues) == 1 and "checksum mismatch" in issues[0].reason
+    plan = compute_sync_plan(tmp_path, [spec])
+    assert plan[0].kind == SyncActionKind.UPDATE and plan[0].conflict is True
+
+    # Removing spec makes the JSON file detectable as an orphan and prunable
+    apply_sync_plan(tmp_path, compute_sync_plan(tmp_path, [spec], force=True))
+    orphans = find_orphaned_managed_files(tmp_path, [])
+    assert len(orphans) == 1
+    assert orphans[0].relative_path == Path("contracts/schemas/a.schema.json")
+    assert "Orphaned managed file (" in orphans[0].reason
+
+    # Missing header in JSON file fails drift check cleanly
+    target.write_text('{"no_comment": true}\n', encoding="utf-8")
+    missing_hdr = check_managed_drift(tmp_path, [spec])
+    assert len(missing_hdr) == 1 and "Missing dpf managed header" in missing_hdr[0].reason

@@ -19,7 +19,15 @@
       type: snowflake
       account: "{{ "{{" }} env_var('DPF_SNOWFLAKE_ACCOUNT', '') {{ "}}" }}"
       user: "{{ "{{" }} env_var('DPF_SNOWFLAKE_USER', '') {{ "}}" }}"
+{% if prod_auth == "key_pair" %}
+      private_key_path: "{{ "{{" }} env_var('DPF_SNOWFLAKE_PRIVATE_KEY_PATH', '') {{ "}}" }}"
+      private_key_passphrase: "{{ "{{" }} env_var('DPF_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE', '') {{ "}}" }}"
+{% elif prod_auth == "oidc" %}
+      authenticator: "{{ "{{" }} env_var('DPF_SNOWFLAKE_AUTHENTICATOR', 'oauth') {{ "}}" }}"
+      token: "{{ "{{" }} env_var('DPF_SNOWFLAKE_TOKEN', '') {{ "}}" }}"
+{% else %}
       password: "{{ "{{" }} env_var('DPF_SNOWFLAKE_PASSWORD', '') {{ "}}" }}"
+{% endif %}
       role: "{{ "{{" }} env_var('DPF_SNOWFLAKE_ROLE', '') {{ "}}" }}"
       database: "{{ "{{" }} env_var('DPF_SNOWFLAKE_DATABASE', '') {{ "}}" }}"
       warehouse: "{{ "{{" }} env_var('DPF_SNOWFLAKE_WAREHOUSE', '') {{ "}}" }}"
@@ -28,7 +36,12 @@
 {% elif prod_engine == "bigquery" %}
     prod:
       type: bigquery
+{% if prod_auth == "key_pair" %}
+      method: "{{ "{{" }} env_var('DPF_BQ_METHOD', 'service-account') {{ "}}" }}"
+      keyfile: "{{ "{{" }} env_var('DPF_BQ_KEYFILE', '') {{ "}}" }}"
+{% else %}
       method: "{{ "{{" }} env_var('DPF_BQ_METHOD', 'oauth') {{ "}}" }}"
+{% endif %}
       project: "{{ "{{" }} env_var('DPF_BQ_PROJECT', '') {{ "}}" }}"
       dataset: {{ slug }}
       location: "{{ "{{" }} env_var('DPF_BQ_LOCATION', 'US') {{ "}}" }}"
@@ -41,6 +54,9 @@
       user: "{{ "{{" }} env_var('DPF_PG_USER', '') {{ "}}" }}"
       password: "{{ "{{" }} env_var('DPF_PG_PASSWORD', '') {{ "}}" }}"
       dbname: "{{ "{{" }} env_var('DPF_PG_DATABASE', '') {{ "}}" }}"
+{% if prod_auth == "oidc" %}
+      sslmode: "{{ "{{" }} env_var('DPF_PG_SSLMODE', 'require') {{ "}}" }}"
+{% endif %}
       schema: {{ slug }}
       threads: 4
 {% elif prod_engine == "motherduck" %}
@@ -48,5 +64,20 @@
       type: duckdb
       path: "{{ "{{" }} env_var('DPF_MOTHERDUCK_DATABASE', 'md:analytics') {{ "}}" }}"
       schema: {{ slug }}
+      threads: 4
+{% elif prod_engine == "databricks" %}
+    prod:
+      type: databricks
+      catalog: "{{ "{{" }} env_var('DPF_DATABRICKS_CATALOG', 'main') {{ "}}" }}"
+      schema: {{ slug }}
+      host: "{{ "{{" }} env_var('DPF_DATABRICKS_HOST', '') {{ "}}" }}"
+      http_path: "{{ "{{" }} env_var('DPF_DATABRICKS_HTTP_PATH', '') {{ "}}" }}"
+{% if prod_auth == "password" %}
+      token: "{{ "{{" }} env_var('DPF_DATABRICKS_TOKEN', '') {{ "}}" }}"
+{% else %}
+      auth_type: "{{ "{{" }} env_var('DPF_DATABRICKS_AUTH_TYPE', 'oauth') {{ "}}" }}"
+      client_id: "{{ "{{" }} env_var('DPF_DATABRICKS_CLIENT_ID', '') {{ "}}" }}"
+      client_secret: "{{ "{{" }} env_var('DPF_DATABRICKS_CLIENT_SECRET', '') {{ "}}" }}"
+{% endif %}
       threads: 4
 {% endif %}

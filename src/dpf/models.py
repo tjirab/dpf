@@ -11,7 +11,9 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-ProdEngine = Literal["snowflake", "bigquery", "postgres", "motherduck"]
+ProdEngine = Literal["snowflake", "bigquery", "postgres", "motherduck", "databricks"]
+ProdAuth = Literal["auto", "password", "key_pair", "oidc"]
+SecretProvider = Literal["env", "aws_secrets_manager", "gcp_secret_manager", "vault"]
 EnforcementMode = Literal["warn", "ratchet", "error"]
 _DPF_SPEC_RE = re.compile(r"^dpf(?:\s|$|[<>=!~@\[])", re.IGNORECASE)
 _VERSION_OP_RE = re.compile(r"^(?:>=|<=|==|!=|~=|===|>|<)")
@@ -58,6 +60,8 @@ class PlatformDefaults(_StrictModel):
     package_manager: Literal["uv"] = Field(default="uv", alias="packageManager")
     local_engine: Literal["duckdb"] = Field(default="duckdb", alias="localEngine")
     prod_engine: ProdEngine = Field(default="snowflake", alias="prodEngine")
+    prod_auth: ProdAuth = Field(default="auto", alias="prodAuth")
+    secret_provider: SecretProvider = Field(default="env", alias="secretProvider")
     dpf_version: str | None = Field(default=None, alias="dpfVersion")
     products_dir: str = Field(default="products", alias="productsDir")
 
@@ -193,6 +197,7 @@ class PlatformPolicies(_StrictModel):
     generate_codeowners: bool = Field(default=True, alias="generateCodeowners")
     generate_dagster: bool = Field(default=False, alias="generateDagster")
     generate_catalog: bool = Field(default=False, alias="generateCatalog")
+    generate_contracts: bool = Field(default=False, alias="generateContracts")
     fitness_functions: FitnessFunctionsPolicy = Field(
         default_factory=FitnessFunctionsPolicy, alias="fitnessFunctions"
     )

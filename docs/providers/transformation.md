@@ -33,7 +33,7 @@ When `policies.requireMartContracts: true` (the default), at least one mart must
 
     | Path | Ownership | Purpose |
     | :--- | :--- | :--- |
-    | `transform/config.yaml` | `[MANAGED]` | Local DuckDB gateway (with read-only `catalogs:` attachments for consumed upstreams) plus conditional `prod` gateway (`DPF_ENV=prod`). |
+    | `transform/config.yaml` | `[MANAGED]` | Local DuckDB gateway (with read-only `catalogs:` attachments for consumed upstreams) plus conditional `prod` gateway (`DPF_ENV=prod`, supporting `snowflake`, `bigquery`, `postgres`, `motherduck`, and `databricks` with `prodAuth`). |
     | `transform/external_models.yaml` | `[MANAGED]` | External table schemas wired from `exposed_datasets` (`schemas/raw.yaml`) and `consumed_marts`. |
     | `transform/models/staging/stg_<resource>.sql` | `[SCAFFOLD]` | Per-resource staging model selecting from `raw_<domain>_<name>.<resource>`. |
     | `transform/models/marts/<mart>.sql` | `[SCAFFOLD]` | Starter mart model with SQLMesh contract audits. |
@@ -50,7 +50,7 @@ When `policies.requireMartContracts: true` (the default), at least one mart must
     | Path | Ownership | Purpose |
     | :--- | :--- | :--- |
     | `transform/dbt_project.yml` | `[MANAGED]` | dbt project config (`profile: <domain>_<name>`). |
-    | `transform/profiles.yml` | `[MANAGED]` | Local DuckDB target (with read-only `attach:` for consumed upstreams) plus conditional `prod` target (`DPF_ENV=prod`). |
+    | `transform/profiles.yml` | `[MANAGED]` | Local DuckDB target (with read-only `attach:` for consumed upstreams) plus conditional `prod` target (`DPF_ENV=prod`, supporting `prodAuth` key-pair/OIDC/password and `databricks`). |
     | `transform/models/sources.yml` | `[MANAGED]` | dbt `source()` definitions wired from `exposed_datasets` and `consumed_marts`. |
     | `transform/models/marts/schema.yml` | `[MANAGED]` | Column-level `unique` (single key) and `not_null` dbt schema tests. |
     | `transform/tests/assert_<mart>_unique_key.sql` | `[MANAGED]` | Composite `uniqueKey` singular dbt test (emitted when `len(uniqueKey) > 1`). |

@@ -98,12 +98,13 @@ def test_dbt_provider_edge_cases_and_all_prod_engines() -> None:
     assert "_seed" in standalone_files["products/ops/seed/transform/models/marts/mart_seed.sql"]
     assert "products/ops/seed/transform/models/marts/unit_tests.yml" not in standalone_files
 
-    # All 4 prod engines + composite uniqueKey + raw_schemas + consumed_marts
+    # All 5 prod engines + composite uniqueKey + raw_schemas + consumed_marts
     for engine, expected_adapter in (
         ("snowflake", "type: snowflake"),
         ("bigquery", "type: bigquery"),
         ("postgres", "type: postgres"),
         ("motherduck", "md:analytics"),
+        ("databricks", "type: databricks"),
     ):
         eng_platform = PlatformConfig.model_validate(
             {

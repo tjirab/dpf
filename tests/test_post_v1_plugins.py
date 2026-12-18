@@ -261,14 +261,15 @@ def test_consumer_only_streamlit_bi_dagster_and_catalog_end_to_end(tmp_path: Pat
     ast.parse(marts_py, filename="dpf_marts.py")
     ast.parse(app_py, filename="app.py")
     assert "products/billing/invoices/local_data/warehouse.duckdb" in marts_py
+    assert "parents[4]" not in marts_py
     assert "STREAMLIT_PORT = 8502" in marts_py
     assert "Executive Revenue" in app_py
 
-    # Execute generated dpf_marts.py with a lightweight stub duckdb module
+    # Execute generated dpf_marts.py with a stub duckdb module (shallow container path)
     fake_duckdb = types.ModuleType("duckdb")
     sys.modules["duckdb"] = fake_duckdb
     try:
-        marts_ns: dict = {"__file__": str(dash_dir / "bi" / "dpf_marts.py")}
+        marts_ns: dict = {"__file__": "/app/bi/dpf_marts.py"}
         exec(compile(marts_py, "dpf_marts.py", "exec"), marts_ns)
         assert "billing_invoices.mart_monthly_revenue" in marts_ns["MARTS"]
         assert "billing_invoices.mart_invoice_counts" in marts_ns["MARTS"]

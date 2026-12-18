@@ -101,6 +101,7 @@ class DbtTransformationProvider:
                     "dbt/profiles.yml.j2",
                     slug=schema_name,
                     prod_engine=prod_engine,
+                    prod_auth=platform.defaults.prod_auth,
                     attached_upstreams=attached_upstreams,
                 ),
                 ownership=FileOwnership.MANAGED,

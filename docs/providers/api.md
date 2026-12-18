@@ -1,6 +1,9 @@
 # API Serving (`FastAPI`)
 
-The built-in API serving provider (`dpf.providers.api.FastApiProvider`, `name = "fastapi"`) exposes local and consumed marts over a FastAPI HTTP service.
+The built-in API serving provider (`dpf.providers.api.FastApiProvider`, `name = "fastapi"`) is an **optional starter template** that exposes local and consumed marts over a FastAPI HTTP service.
+
+!!! tip "Standalone OpenAPI & Data Contracts"
+    Teams integrating external API gateways or catalog tools can omit `capabilities.api` and enable [`policies.generateContracts: true`](workspace.md#contractexporterworkspaceprovider-contracts) in `platform.yaml` to synthesize `contracts/openapi.yaml`, `contracts/contracts.yaml`, and JSON Schemas directly from mart contracts.
 
 ---
 
@@ -31,7 +34,7 @@ capabilities:
 
 | Path | Ownership | Purpose |
 | :--- | :--- | :--- |
-| `api/dpf_marts.py` | `[MANAGED]` | Exports `MARTS` metadata registry and `load_mart(mart_id)` DuckDB / `prodEngine` query helper. |
+| `api/dpf_marts.py` | `[MANAGED]` | Exports `MARTS` metadata registry and container-safe `load_mart(mart_id)` DuckDB / `prodEngine` query helper with `prodAuth` & `secretProvider` hooks. |
 | `api/main.py` | `[SCAFFOLD]` | Starter FastAPI application exposing `/health`, `/marts`, and `/marts/{mart_id}`. |
 
 Run the API locally with standard `uvicorn`:

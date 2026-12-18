@@ -14,19 +14,32 @@ _DLT_PROD_ENGINE_EXTRAS: dict[str, str] = {
     "snowflake": "dlt[snowflake]>=1.4.0",
     "bigquery": "dlt[bigquery]>=1.4.0",
     "postgres": "dlt[postgres]>=1.4.0",
+    "databricks": "dlt[databricks]>=1.4.0",
 }
 _DLT_EXPORT_DEST_EXTRAS: dict[str, str] = {
     "postgres": "dlt[postgres]>=1.4.0",
     "s3": "dlt[s3]>=1.4.0",
     "gcs": "dlt[gs]>=1.4.0",
 }
+_SECRET_PROVIDER_DEPS: dict[str, str] = {
+    "aws_secrets_manager": "boto3>=1.34.0",
+    "gcp_secret_manager": "google-cloud-secret-manager>=2.20.0",
+    "vault": "hvac>=2.1.0",
+}
+
+
+def secret_provider_dependencies(secret_provider: str) -> list[str]:
+    """Return optional client dependency required by the configured secret provider."""
+    dep = _SECRET_PROVIDER_DEPS.get(secret_provider)
+    return [dep] if dep is not None else []
 
 
 def dlt_prod_dependencies(
     prod_engine: str,
     export_destinations: Iterable[str] = (),
+    secret_provider: str = "env",
 ) -> list[str]:
-    """Return deduplicated dlt prod optional dependencies for engine and export targets."""
+    """Return deduplicated dlt prod optional dependencies for engine, export, and secrets."""
     deps: list[str] = []
     engine_extra = _DLT_PROD_ENGINE_EXTRAS.get(prod_engine)
     if engine_extra is not None:
@@ -35,6 +48,9 @@ def dlt_prod_dependencies(
         dest_extra = _DLT_EXPORT_DEST_EXTRAS.get(dest)
         if dest_extra is not None and dest_extra not in deps:
             deps.append(dest_extra)
+    for secret_dep in secret_provider_dependencies(secret_provider):
+        if secret_dep not in deps:
+            deps.append(secret_dep)
     return deps
 
 
@@ -78,6 +94,8 @@ class DltIngestionProvider:
         base = product_ir.product_path
         dataset_name = f"raw_{dp.slug}"
         prod_engine = platform.defaults.prod_engine
+        prod_auth = platform.defaults.prod_auth
+        secret_provider = platform.defaults.secret_provider
         all_sources = ingestion.all_sources
 
         for src in all_sources:
@@ -90,7 +108,10 @@ class DltIngestionProvider:
                 )
             )
         _append_unique(product_ir.dependencies, _DLT_DEPS)
-        _append_unique(product_ir.prod_dependencies, dlt_prod_dependencies(prod_engine))
+        _append_unique(
+            product_ir.prod_dependencies,
+            dlt_prod_dependencies(prod_engine, secret_provider=secret_provider),
+        )
 
         custom_sources = [s for s in all_sources if s.type == "custom"]
         verified_sources = [
@@ -111,6 +132,8 @@ class DltIngestionProvider:
                 content=render_template(
                     "dlt/secrets.toml.example.j2",
                     prod_engine=prod_engine,
+                    prod_auth=prod_auth,
+                    secret_provider=secret_provider,
                     export_targets=export_targets,
                 ),
                 ownership=FileOwnership.MANAGED,
@@ -121,6 +144,7 @@ class DltIngestionProvider:
                     "dlt/ingest_pipeline.py.j2",
                     dataset_name=dataset_name,
                     prod_engine=prod_engine,
+                    secret_provider=secret_provider,
                     pipeline_name=f"{dp.slug}_ingest",
                     qualified_id=dp.qualified_id,
                     has_custom=bool(custom_sources),
@@ -185,10 +209,16 @@ class DltExportProvider:
         dp = product_ir.manifest
         base = product_ir.product_path
         prod_engine = platform.defaults.prod_engine
+        prod_auth = platform.defaults.prod_auth
+        secret_provider = platform.defaults.secret_provider
         _append_unique(product_ir.dependencies, _DLT_DEPS)
         _append_unique(
             product_ir.prod_dependencies,
-            dlt_prod_dependencies(prod_engine, [t.destination for t in export.targets]),
+            dlt_prod_dependencies(
+                prod_engine,
+                [t.destination for t in export.targets],
+                secret_provider=secret_provider,
+            ),
         )
 
         targets_ctx = _build_export_targets_context(product_ir)
@@ -213,6 +243,8 @@ class DltExportProvider:
                     content=render_template(
                         "dlt/secrets.toml.example.j2",
                         prod_engine=prod_engine,
+                        prod_auth=prod_auth,
+                        secret_provider=secret_provider,
                         export_targets=targets_ctx,
                     ),
                     ownership=FileOwnership.MANAGED,
@@ -230,6 +262,8 @@ class DltExportProvider:
                     slug=dp.slug,
                     qualified_id=dp.qualified_id,
                     prod_engine=prod_engine,
+                    prod_auth=prod_auth,
+                    secret_provider=secret_provider,
                 ),
                 ownership=FileOwnership.MANAGED,
             ),

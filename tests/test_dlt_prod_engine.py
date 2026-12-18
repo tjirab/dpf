@@ -21,7 +21,12 @@ from dpf.models import (
     PlatformMetadata,
 )
 from dpf.providers.dbt import DbtTransformationProvider
-from dpf.providers.dlt import DltExportProvider, DltIngestionProvider, dlt_prod_dependencies
+from dpf.providers.dlt import (
+    DltExportProvider,
+    DltIngestionProvider,
+    dlt_prod_dependencies,
+    secret_provider_dependencies,
+)
 from dpf.providers.sqlmesh import SqlmeshTransformationProvider
 
 
@@ -58,6 +63,7 @@ def test_dlt_prod_dependencies_and_provider_unit() -> None:
     assert dlt_prod_dependencies("motherduck") == []
     assert dlt_prod_dependencies("snowflake") == ["dlt[snowflake]>=1.4.0"]
     assert dlt_prod_dependencies("bigquery") == ["dlt[bigquery]>=1.4.0"]
+    assert dlt_prod_dependencies("databricks") == ["dlt[databricks]>=1.4.0"]
     assert dlt_prod_dependencies("postgres", ["postgres", "s3", "gcs", "filesystem"]) == [
         "dlt[postgres]>=1.4.0",
         "dlt[s3]>=1.4.0",
@@ -66,6 +72,16 @@ def test_dlt_prod_dependencies_and_provider_unit() -> None:
     assert dlt_prod_dependencies("motherduck", ["s3", "gcs", "webhook", "custom"]) == [
         "dlt[s3]>=1.4.0",
         "dlt[gs]>=1.4.0",
+    ]
+    assert secret_provider_dependencies("env") == []
+    assert secret_provider_dependencies("aws_secrets_manager") == ["boto3>=1.34.0"]
+    assert secret_provider_dependencies("gcp_secret_manager") == [
+        "google-cloud-secret-manager>=2.20.0"
+    ]
+    assert secret_provider_dependencies("vault") == ["hvac>=2.1.0"]
+    assert dlt_prod_dependencies("databricks", secret_provider="vault") == [
+        "dlt[databricks]>=1.4.0",
+        "hvac>=2.1.0",
     ]
 
     # Non-matching or absent capabilities return [] without mutating prod_dependencies
@@ -138,7 +154,7 @@ def test_dlt_prod_dependencies_and_provider_unit() -> None:
 def test_prod_extras_across_engines_transform_and_export_destinations(
     tmp_path: Path, cli_runner: CliRunner
 ) -> None:
-    for engine in ("snowflake", "bigquery", "postgres", "motherduck"):
+    for engine in ("snowflake", "bigquery", "postgres", "motherduck", "databricks"):
         for transform_provider in ("sqlmesh", "dbt"):
             repo = tmp_path / f"{engine}_{transform_provider}"
             assert (
@@ -476,14 +492,19 @@ def _build_export_pipeline_module(
         "raise_secrets": False,
         "rows": [("inv_1", 42)],
         "cols": ["id", "sample_value"],
+        "fetchmany_sizes": [],
     }
 
     class _FakeRel:
         def __init__(self) -> None:
             self.description = [(c,) for c in state["cols"]]
+            self._idx = 0
 
-        def fetchall(self) -> list[tuple[Any, ...]]:
-            return list(state["rows"])
+        def fetchmany(self, size: int = 10000) -> list[tuple[Any, ...]]:
+            state["fetchmany_sizes"].append(size)
+            chunk = state["rows"][self._idx : self._idx + size]
+            self._idx += len(chunk)
+            return list(chunk)
 
     class _FakeDuckConn:
         def __enter__(self) -> _FakeDuckConn:
@@ -569,6 +590,8 @@ def test_export_pipeline_runtime_local_and_postgres(
     class _FakePgCursor:
         def __init__(self) -> None:
             self.description = [("id",), ("sample_value",)]
+            self._rows = [("pg_1", 99)]
+            self._idx = 0
 
         def __enter__(self) -> _FakePgCursor:
             return self
@@ -579,8 +602,10 @@ def test_export_pipeline_runtime_local_and_postgres(
         def execute(self, query: str) -> None:
             state["pg_query"] = query
 
-        def fetchall(self) -> list[tuple[Any, ...]]:
-            return [("pg_1", 99)]
+        def fetchmany(self, size: int = 10000) -> list[tuple[Any, ...]]:
+            chunk = self._rows[self._idx : self._idx + size]
+            self._idx += len(chunk)
+            return chunk
 
     class _FakePgConn:
         def __enter__(self) -> _FakePgConn:
@@ -707,6 +732,10 @@ def test_export_pipeline_runtime_motherduck_snowflake_bigquery(
     class _FakeSfCursor:
         description = [("id",), ("sample_value",)]
 
+        def __init__(self) -> None:
+            self._rows = [("sf_1", 7)]
+            self._idx = 0
+
         def __enter__(self) -> _FakeSfCursor:
             return self
 
@@ -716,8 +745,10 @@ def test_export_pipeline_runtime_motherduck_snowflake_bigquery(
         def execute(self, query: str) -> None:
             return None
 
-        def fetchall(self) -> list[tuple[Any, ...]]:
-            return [("sf_1", 7)]
+        def fetchmany(self, size: int = 10000) -> list[tuple[Any, ...]]:
+            chunk = self._rows[self._idx : self._idx + size]
+            self._idx += len(chunk)
+            return chunk
 
     class _FakeSfConn:
         def __enter__(self) -> _FakeSfConn:
@@ -796,7 +827,7 @@ def test_export_pipeline_runtime_motherduck_snowflake_bigquery(
             bq_clients.append(kwargs)
 
         def query(self, query: str) -> Any:
-            return types.SimpleNamespace(result=lambda: _FakeBqRowsIter())
+            return types.SimpleNamespace(result=lambda page_size=None: _FakeBqRowsIter())
 
     fake_google = types.ModuleType("google")
     fake_cloud = types.ModuleType("google.cloud")
@@ -846,3 +877,373 @@ def test_export_pipeline_runtime_motherduck_snowflake_bigquery(
     monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", "/tmp/adc.json")
     list(bq_ns["read_mart_invoices"]())
     assert bq_clients[-1] == {"project": "env-proj", "location": "US"}
+
+
+@pytest.mark.parametrize(
+    "prod_engine", ["snowflake", "bigquery", "postgres", "motherduck", "databricks"]
+)
+@pytest.mark.parametrize("prod_auth", ["auto", "password", "key_pair", "oidc"])
+def test_ci_contract_dry_run_dialect_configs_across_engines_and_auth(
+    tmp_path: Path, prod_engine: str, prod_auth: str
+) -> None:
+    from jinja2 import Environment, StrictUndefined
+
+    runner = CliRunner()
+    repo = tmp_path / f"{prod_engine}_{prod_auth}"
+    res = runner.invoke(
+        main,
+        [
+            "init",
+            "acme",
+            "--path",
+            str(repo),
+            "--prod-engine",
+            prod_engine,
+            "--prod-auth",
+            prod_auth,
+            "--secret-provider",
+            "aws_secrets_manager",
+            "--transform-engine",
+            "both",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+
+    for tx_idx, tx_provider in enumerate(("sqlmesh", "dbt")):
+        prod_name = f"orders_{tx_idx}"
+        prod_dir = _write_manifest(
+            repo,
+            "sales",
+            prod_name,
+            {
+                "apiVersion": "dpf.dev/v1alpha1",
+                "kind": "DataProduct",
+                "metadata": {
+                    "name": prod_name,
+                    "domain": "sales",
+                    "owner": "@acme/sales",
+                    "tags": ["core"],
+                },
+                "capabilities": {
+                    "ingestion": {
+                        "provider": "dlt",
+                        "source": {"name": "erp", "resources": ["orders"]},
+                    },
+                    "transformation": {
+                        "provider": tx_provider,
+                        "dialect": "duckdb",
+                        "marts": [{"name": "mart_orders", "contract": {"uniqueKey": ["id"]}}],
+                    },
+                    "export": {
+                        "provider": "dlt",
+                        "targets": [{"name": "out", "fromMart": "mart_orders"}],
+                    },
+                },
+            },
+        )
+        assert runner.invoke(main, ["sync", "--path", str(repo)]).exit_code == 0
+        assert runner.invoke(main, ["check", "--strict", "--path", str(repo)]).exit_code == 0
+
+        for py_file in prod_dir.rglob("*.py"):
+            ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for toml_file in prod_dir.rglob("*.toml"):
+            tomllib.loads(toml_file.read_text(encoding="utf-8"))
+
+        if tx_provider == "sqlmesh":
+            cfg_raw = (prod_dir / "transform" / "config.yaml").read_text(encoding="utf-8")
+            for env_mode, env_overrides in (
+                ("local", {}),
+                (
+                    "prod",
+                    {
+                        "DPF_ENV": "prod",
+                        "DPF_SNOWFLAKE_PRIVATE_KEY_PATH": "/keys/rsa.p8",
+                        "DPF_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE": "sec",
+                        "DPF_SNOWFLAKE_TOKEN": "tok",
+                        "DPF_DATABRICKS_HOST": "adb.example.net",
+                        "DPF_DATABRICKS_HTTP_PATH": "/sql/1.0/warehouses/wh1",
+                        "DPF_DATABRICKS_TOKEN": "dapi123",
+                    },
+                ),
+                (
+                    "prod_oauth",
+                    {
+                        "DPF_ENV": "prod",
+                        "DPF_SNOWFLAKE_AUTHENTICATOR": "externalbrowser",
+                        "DPF_DATABRICKS_HOST": "adb.example.net",
+                        "DPF_DATABRICKS_HTTP_PATH": "/sql/1.0/warehouses/wh1",
+                    },
+                ),
+            ):
+                jenv = Environment(undefined=StrictUndefined)
+                jenv.globals["env_var"] = lambda k, d="", _o=env_overrides: _o.get(k, d)
+                parsed = yaml.safe_load(jenv.from_string(cfg_raw).render())
+                assert "local" in parsed["gateways"]
+                if env_mode == "local":
+                    assert "prod" not in parsed["gateways"]
+                else:
+                    conn = parsed["gateways"]["prod"]["connection"]
+                    assert conn["type"] == prod_engine
+        else:
+            prof_raw = (prod_dir / "transform" / "profiles.yml").read_text(encoding="utf-8")
+            # Must parse cleanly as pure YAML before dbt Jinja evaluation
+            prof_yaml = yaml.safe_load(prof_raw)
+            prod_target = prof_yaml[f"sales_{prod_name}"]["outputs"]["prod"]
+            expected_type = "duckdb" if prod_engine == "motherduck" else prod_engine
+            assert prod_target["type"] == expected_type
+            jenv = Environment(undefined=StrictUndefined)
+            jenv.globals["env_var"] = lambda k, d="": d
+            jenv.filters["as_number"] = lambda v: int(v)
+            rendered_prof = yaml.safe_load(jenv.from_string(prof_raw).render())
+            assert rendered_prof[f"sales_{prod_name}"]["outputs"]["prod"]["type"] == expected_type
+
+
+def test_export_streaming_databricks_snowflake_auth_and_secret_hooks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. Batched streaming via fetchmany (no fetchall in generated export/pipeline.py)
+    prod_dir, pipeline_py, ns, state = _build_export_pipeline_module(
+        tmp_path,
+        monkeypatch,
+        prod_engine="databricks",
+        targets=[{"name": "out", "fromMart": "mart_invoices"}],
+    )
+    code = pipeline_py.read_text(encoding="utf-8")
+    assert ".fetchall(" not in code
+
+    local_db = tmp_path / "stream.duckdb"
+    local_db.write_text("stub", encoding="utf-8")
+    state["rows"] = [(f"r{i}", i) for i in range(5)]
+    monkeypatch.setenv("DPF_ENV", "local")
+    monkeypatch.setenv("DPF_LOCAL_DUCKDB_PATH", str(local_db))
+    monkeypatch.setenv("DPF_EXPORT_BATCH_SIZE", "2")
+    streamed = list(ns["read_mart_invoices"]())
+    assert len(streamed) == 5
+    assert state["fetchmany_sizes"] == [2, 2, 2, 2]
+
+    monkeypatch.setenv("DPF_EXPORT_BATCH_SIZE", "0")
+    with pytest.raises(ValueError, match="DPF_EXPORT_BATCH_SIZE"):
+        list(ns["read_mart_invoices"]())
+    monkeypatch.setenv("DPF_EXPORT_BATCH_SIZE", "10")
+
+    # 2. Databricks reader (PAT and OAuth M2M) + secret-provider hooks
+    db_calls: list[dict[str, Any]] = []
+
+    class _FakeDbCursor:
+        description = [("id",), ("sample_value",)]
+
+        def __init__(self) -> None:
+            self._rows = [("db_1", 101)]
+            self._idx = 0
+
+        def __enter__(self) -> _FakeDbCursor:
+            return self
+
+        def __exit__(self, *args: Any) -> bool:
+            return False
+
+        def execute(self, query: str) -> None:
+            return None
+
+        def fetchmany(self, size: int = 10000) -> list[tuple[Any, ...]]:
+            chunk = self._rows[self._idx : self._idx + size]
+            self._idx += len(chunk)
+            return chunk
+
+    class _FakeDbConn:
+        def __enter__(self) -> _FakeDbConn:
+            return self
+
+        def __exit__(self, *args: Any) -> bool:
+            return False
+
+        def cursor(self) -> _FakeDbCursor:
+            return _FakeDbCursor()
+
+    fake_db = types.ModuleType("databricks")
+    fake_db_sql = types.ModuleType("databricks.sql")
+    fake_db_sql.connect = lambda **kw: (db_calls.append(kw), _FakeDbConn())[1]  # type: ignore[attr-defined]
+    fake_db.sql = fake_db_sql  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "databricks", fake_db)
+    monkeypatch.setitem(sys.modules, "databricks.sql", fake_db_sql)
+
+    monkeypatch.setenv("DPF_ENV", "prod")
+    monkeypatch.setenv("DPF_DATABRICKS_HOST", "adb.example.net")
+    monkeypatch.setenv("DPF_DATABRICKS_HTTP_PATH", "/sql/1.0/warehouses/wh")
+    monkeypatch.setenv("DPF_DATABRICKS_TOKEN", "pat_secret")
+    assert list(ns["read_mart_invoices"]()) == [{"id": "db_1", "sample_value": 101}]
+    assert db_calls[-1]["access_token"] == "pat_secret"
+
+    monkeypatch.delenv("DPF_DATABRICKS_TOKEN", raising=False)
+    monkeypatch.setenv("DPF_DATABRICKS_CLIENT_ID", "cid")
+    monkeypatch.setenv("DPF_DATABRICKS_CLIENT_SECRET", "csec")
+    list(ns["read_mart_invoices"]())
+    assert db_calls[-1]["auth_type"] == "databricks-oauth"
+    assert db_calls[-1]["oauth_client_id"] == "cid"
+    assert db_calls[-1]["oauth_client_secret"] == "csec"
+
+    # 3. Secret providers: custom DPF_SECRET_HOOK, AWS Secrets Manager, GCP Secret Manager, Vault
+    hook_mod = types.ModuleType("custom_secret_hook")
+    hook_mod.fetch_secrets = lambda *, engine, product: {"DPF_HOOK_LOADED": f"{engine}:{product}"}  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "custom_secret_hook", hook_mod)
+    monkeypatch.setenv("DPF_SECRET_HOOK", "custom_secret_hook:fetch_secrets")
+    assert ns["_load_secret_provider"]("databricks") == {
+        "DPF_HOOK_LOADED": "databricks:billing/invoices"
+    }
+    monkeypatch.setenv("DPF_SECRET_HOOK", "bad_format")
+    with pytest.raises(ValueError, match="Invalid DPF_SECRET_HOOK"):
+        ns["_load_secret_provider"]("databricks")
+    monkeypatch.delenv("DPF_SECRET_HOOK", raising=False)
+
+    # AWS Secrets Manager
+    fake_boto3 = types.ModuleType("boto3")
+
+    class _FakeAwsClient:
+        def get_secret_value(self, *, SecretId: str) -> dict[str, str]:
+            return {"SecretString": '{"DPF_AWS_HYDRATED": "yes"}'}
+
+    fake_boto3.client = lambda svc, region_name=None: _FakeAwsClient()  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "boto3", fake_boto3)
+    monkeypatch.setenv("DPF_SECRET_PROVIDER", "aws_secrets_manager")
+    monkeypatch.delenv("DPF_AWS_SECRET_ID", raising=False)
+    with pytest.raises(RuntimeError, match="DPF_AWS_SECRET_ID"):
+        ns["_load_secret_provider"]("databricks")
+    monkeypatch.setenv("DPF_AWS_SECRET_ID", "dpf/prod/db")
+    assert ns["_load_secret_provider"]("databricks") == {"DPF_AWS_HYDRATED": "yes"}
+
+    # GCP Secret Manager
+    fake_google = types.ModuleType("google")
+    fake_cloud = types.ModuleType("google.cloud")
+    fake_sm = types.ModuleType("google.cloud.secretmanager")
+
+    class _FakeGcpSmClient:
+        def access_secret_version(self, *, request: dict[str, str]) -> Any:
+            assert request["name"] == "projects/p1/secrets/s1/versions/latest"
+            return types.SimpleNamespace(
+                payload=types.SimpleNamespace(data=b'{"DPF_GCP_HYDRATED": "yes"}')
+            )
+
+    fake_sm.SecretManagerServiceClient = _FakeGcpSmClient  # type: ignore[attr-defined]
+    fake_cloud.secretmanager = fake_sm  # type: ignore[attr-defined]
+    fake_google.cloud = fake_cloud  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "google", fake_google)
+    monkeypatch.setitem(sys.modules, "google.cloud", fake_cloud)
+    monkeypatch.setitem(sys.modules, "google.cloud.secretmanager", fake_sm)
+    monkeypatch.setenv("DPF_SECRET_PROVIDER", "gcp_secret_manager")
+    monkeypatch.delenv("DPF_GCP_SECRET_NAME", raising=False)
+    monkeypatch.delenv("DPF_GCP_PROJECT", raising=False)
+    monkeypatch.delenv("DPF_BQ_PROJECT", raising=False)
+    monkeypatch.delenv("DPF_GCP_SECRET_ID", raising=False)
+    with pytest.raises(RuntimeError, match="DPF_GCP_SECRET_NAME"):
+        ns["_load_secret_provider"]("databricks")
+    monkeypatch.setenv("DPF_GCP_PROJECT", "p1")
+    monkeypatch.setenv("DPF_GCP_SECRET_ID", "s1")
+    assert ns["_load_secret_provider"]("databricks") == {"DPF_GCP_HYDRATED": "yes"}
+
+    # HashiCorp Vault (with JWT login fallback)
+    vault_calls: list[dict[str, Any]] = []
+    fake_hvac = types.ModuleType("hvac")
+
+    class _FakeHvacClient:
+        def __init__(self, *, url: str, token: str | None) -> None:
+            vault_calls.append({"url": url, "token": token})
+            self.auth = types.SimpleNamespace(
+                jwt=types.SimpleNamespace(
+                    jwt_login=lambda *, role, jwt: vault_calls.append({"role": role, "jwt": jwt})
+                )
+            )
+            self.secrets = types.SimpleNamespace(
+                kv=types.SimpleNamespace(
+                    v2=types.SimpleNamespace(
+                        read_secret_version=lambda *, path, mount_point: {
+                            "data": {"data": {"DPF_VAULT_HYDRATED": "yes"}}
+                        }
+                    )
+                )
+            )
+
+    fake_hvac.Client = _FakeHvacClient  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "hvac", fake_hvac)
+    monkeypatch.setenv("DPF_SECRET_PROVIDER", "vault")
+    monkeypatch.delenv("VAULT_ADDR", raising=False)
+    monkeypatch.delenv("DPF_VAULT_ADDR", raising=False)
+    with pytest.raises(RuntimeError, match="VAULT_ADDR"):
+        ns["_load_secret_provider"]("databricks")
+    monkeypatch.setenv("DPF_VAULT_ADDR", "https://vault.internal:8200")
+    monkeypatch.setenv("DPF_VAULT_SECRET_PATH", "dpf/prod")
+    monkeypatch.delenv("VAULT_TOKEN", raising=False)
+    monkeypatch.delenv("DPF_VAULT_TOKEN", raising=False)
+    monkeypatch.setenv("DPF_VAULT_ROLE", "dpf-prod")
+    monkeypatch.setenv("DPF_VAULT_JWT", "jwt-abc")
+    assert ns["_load_secret_provider"]("databricks") == {"DPF_VAULT_HYDRATED": "yes"}
+    assert {"role": "dpf-prod", "jwt": "jwt-abc"} in vault_calls
+
+    monkeypatch.setenv("DPF_SECRET_PROVIDER", "bad_backend")
+    with pytest.raises(ValueError, match="Unsupported DPF_SECRET_PROVIDER"):
+        ns["_load_secret_provider"]("databricks")
+    monkeypatch.setenv("DPF_SECRET_PROVIDER", "env")
+
+    # 4. Snowflake key-pair & OIDC auth in export/pipeline.py + ingest/pipeline.py secret hook
+    _, _, sf_ns, _ = _build_export_pipeline_module(
+        tmp_path / "sf_auth",
+        monkeypatch,
+        prod_engine="snowflake",
+        targets=[{"name": "out", "fromMart": "mart_invoices"}],
+    )
+    sf_calls: list[dict[str, Any]] = []
+
+    class _FakeSfAuthCursorOnce:
+        description = [("id",)]
+
+        def __enter__(self) -> _FakeSfAuthCursorOnce:
+            return self
+
+        def __exit__(self, *args: Any) -> bool:
+            return False
+
+        def execute(self, query: str) -> None:
+            return None
+
+        def fetchmany(self, size: int = 10000) -> list[tuple[Any, ...]]:
+            if getattr(self, "_done", False):
+                return []
+            self._done = True
+            return [("sf_auth_1",)]
+
+    class _FakeSfAuthConn:
+        def __enter__(self) -> _FakeSfAuthConn:
+            return self
+
+        def __exit__(self, *args: Any) -> bool:
+            return False
+
+        def cursor(self) -> _FakeSfAuthCursorOnce:
+            return _FakeSfAuthCursorOnce()
+
+    fake_sf = types.ModuleType("snowflake")
+    fake_sf_conn = types.ModuleType("snowflake.connector")
+    fake_sf_conn.connect = lambda **kw: (sf_calls.append(kw), _FakeSfAuthConn())[1]  # type: ignore[attr-defined]
+    fake_sf.connector = fake_sf_conn  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "snowflake", fake_sf)
+    monkeypatch.setitem(sys.modules, "snowflake.connector", fake_sf_conn)
+
+    monkeypatch.setenv("DPF_ENV", "prod")
+    monkeypatch.setenv("DPF_SNOWFLAKE_ACCOUNT", "acct")
+    monkeypatch.setenv("DPF_SNOWFLAKE_USER", "usr")
+    monkeypatch.setenv("DPF_SNOWFLAKE_PRIVATE_KEY_PATH", "/keys/rsa_key.p8")
+    monkeypatch.setenv("DPF_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE", "pass")
+    assert list(sf_ns["read_mart_invoices"]()) == [{"id": "sf_auth_1"}]
+    assert sf_calls[-1]["private_key_file"] == "/keys/rsa_key.p8"
+    assert sf_calls[-1]["private_key_file_pwd"] == "pass"
+
+    monkeypatch.delenv("DPF_SNOWFLAKE_PRIVATE_KEY_PATH", raising=False)
+    monkeypatch.setenv("DPF_SNOWFLAKE_PRIVATE_KEY", "PEM_BODY")
+    list(sf_ns["read_mart_invoices"]())
+    assert sf_calls[-1]["private_key"] == "PEM_BODY"
+
+    monkeypatch.delenv("DPF_SNOWFLAKE_PRIVATE_KEY", raising=False)
+    monkeypatch.setenv("DPF_SNOWFLAKE_AUTHENTICATOR", "oauth")
+    monkeypatch.setenv("DPF_SNOWFLAKE_TOKEN", "oidc_tok")
+    list(sf_ns["read_mart_invoices"]())
+    assert sf_calls[-1]["authenticator"] == "oauth"
+    assert sf_calls[-1]["token"] == "oidc_tok"

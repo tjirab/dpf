@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import importlib
+import json
 import os
 {% if has_sinks %}
 import sys
@@ -25,6 +27,25 @@ from export.sink import (  # noqa: E402
 {% endif %}
 DEFAULT_DB_PATH = PRODUCT_ROOT / "local_data" / "warehouse.duckdb"
 DEFAULT_EXPORT_DIR = PRODUCT_ROOT / "local_data" / "exports"
+PROD_AUTH = "{{ prod_auth }}"
+{% include "_partials/secret_hooks.py.j2" %}
+
+
+def _export_batch_size() -> int:
+    size = int(os.environ.get("DPF_EXPORT_BATCH_SIZE", "10000"))
+    if size < 1:
+        raise ValueError("DPF_EXPORT_BATCH_SIZE must be >= 1")
+    return size
+
+
+def _stream_cursor_rows(cursor: Any, batch_size: int) -> Iterator[dict[str, Any]]:
+    cols = [desc[0] for desc in cursor.description]
+    while True:
+        batch = cursor.fetchmany(batch_size)
+        if not batch:
+            break
+        for row in batch:
+            yield dict(zip(cols, row, strict=True))
 
 
 def _dlt_destination_creds(engine: str) -> dict[str, Any]:
@@ -49,16 +70,17 @@ def _dlt_destination_creds(engine: str) -> dict[str, Any]:
 
 def _read_mart_rows(query: str) -> Iterator[dict]:
     env = os.environ.get("DPF_ENV", "local")
+    batch_size = _export_batch_size()
     if env == "local":
         db_path = Path(os.environ.get("DPF_LOCAL_DUCKDB_PATH", str(DEFAULT_DB_PATH)))
         if not db_path.exists():
             raise FileNotFoundError(f"DuckDB warehouse not found at {db_path}")
         with duckdb.connect(str(db_path), read_only=True) as conn:
             rel = conn.execute(query)
-            cols = [desc[0] for desc in rel.description]
-            for row in rel.fetchall():
-                yield dict(zip(cols, row, strict=True))
+            yield from _stream_cursor_rows(rel, batch_size)
         return
+
+    _load_secret_provider("{{ prod_engine }}")
 {% if prod_engine == "postgres" %}
 
     import psycopg2
@@ -73,9 +95,7 @@ def _read_mart_rows(query: str) -> Iterator[dict]:
     ) as conn:
         with conn.cursor() as cur:
             cur.execute(query)
-            cols = [desc[0] for desc in cur.description]
-            for row in cur.fetchall():
-                yield dict(zip(cols, row, strict=True))
+            yield from _stream_cursor_rows(cur, batch_size)
 {% elif prod_engine == "motherduck" %}
 
     creds = _dlt_destination_creds("motherduck")
@@ -89,27 +109,50 @@ def _read_mart_rows(query: str) -> Iterator[dict]:
         connect_kwargs["config"] = {"motherduck_token": md_token}
     with duckdb.connect(md_db, **connect_kwargs) as conn:
         rel = conn.execute(query)
-        cols = [desc[0] for desc in rel.description]
-        for row in rel.fetchall():
-            yield dict(zip(cols, row, strict=True))
+        yield from _stream_cursor_rows(rel, batch_size)
 {% elif prod_engine == "snowflake" %}
 
     import snowflake.connector
 
     creds = _dlt_destination_creds("snowflake")
-    with snowflake.connector.connect(
-        account=os.environ.get("DPF_SNOWFLAKE_ACCOUNT") or str(creds.get("host") or ""),
-        user=os.environ.get("DPF_SNOWFLAKE_USER") or str(creds.get("username") or ""),
-        password=os.environ.get("DPF_SNOWFLAKE_PASSWORD") or str(creds.get("password") or ""),
-        warehouse=os.environ.get("DPF_SNOWFLAKE_WAREHOUSE") or str(creds.get("warehouse") or ""),
-        database=os.environ.get("DPF_SNOWFLAKE_DATABASE") or str(creds.get("database") or ""),
-        role=os.environ.get("DPF_SNOWFLAKE_ROLE") or str(creds.get("role") or ""),
-    ) as conn:
+    sf_kwargs: dict[str, Any] = {
+        "account": os.environ.get("DPF_SNOWFLAKE_ACCOUNT") or str(creds.get("host") or ""),
+        "user": os.environ.get("DPF_SNOWFLAKE_USER") or str(creds.get("username") or ""),
+        "warehouse": os.environ.get("DPF_SNOWFLAKE_WAREHOUSE") or str(creds.get("warehouse") or ""),
+        "database": os.environ.get("DPF_SNOWFLAKE_DATABASE") or str(creds.get("database") or ""),
+        "role": os.environ.get("DPF_SNOWFLAKE_ROLE") or str(creds.get("role") or ""),
+    }
+    private_key_path = os.environ.get("DPF_SNOWFLAKE_PRIVATE_KEY_PATH") or str(
+        creds.get("private_key_path") or ""
+    )
+    private_key = os.environ.get("DPF_SNOWFLAKE_PRIVATE_KEY") or str(
+        creds.get("private_key") or ""
+    )
+    authenticator = os.environ.get("DPF_SNOWFLAKE_AUTHENTICATOR") or str(
+        creds.get("authenticator") or ""
+    )
+    sf_token = os.environ.get("DPF_SNOWFLAKE_TOKEN") or str(creds.get("token") or "")
+    if private_key_path:
+        sf_kwargs["private_key_file"] = private_key_path
+        passphrase = os.environ.get("DPF_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE") or str(
+            creds.get("private_key_passphrase") or ""
+        )
+        if passphrase:
+            sf_kwargs["private_key_file_pwd"] = passphrase
+    elif private_key:
+        sf_kwargs["private_key"] = private_key
+    elif authenticator or sf_token or PROD_AUTH == "oidc":
+        sf_kwargs["authenticator"] = authenticator or "oauth"
+        if sf_token:
+            sf_kwargs["token"] = sf_token
+    else:
+        sf_kwargs["password"] = os.environ.get("DPF_SNOWFLAKE_PASSWORD") or str(
+            creds.get("password") or ""
+        )
+    with snowflake.connector.connect(**sf_kwargs) as conn:
         with conn.cursor() as cur:
             cur.execute(query)
-            cols = [desc[0] for desc in cur.description]
-            for row in cur.fetchall():
-                yield dict(zip(cols, row, strict=True))
+            yield from _stream_cursor_rows(cur, batch_size)
 {% elif prod_engine == "bigquery" %}
 
     from google.cloud import bigquery
@@ -137,10 +180,45 @@ def _read_mart_rows(query: str) -> Iterator[dict]:
         )
     client = bigquery.Client(**bq_kwargs)
     job = client.query(query)
-    rows_iter = job.result()
+    rows_iter = job.result(page_size=batch_size)
     cols = [field.name for field in rows_iter.schema]
     for row in rows_iter:
         yield dict(zip(cols, tuple(row.values()), strict=True))
+{% elif prod_engine == "databricks" %}
+
+    from databricks import sql as databricks_sql
+
+    creds = _dlt_destination_creds("databricks")
+    db_kwargs: dict[str, Any] = {
+        "server_hostname": os.environ.get("DPF_DATABRICKS_HOST")
+        or str(creds.get("server_hostname") or ""),
+        "http_path": os.environ.get("DPF_DATABRICKS_HTTP_PATH")
+        or str(creds.get("http_path") or ""),
+        "catalog": os.environ.get("DPF_DATABRICKS_CATALOG")
+        or str(creds.get("catalog") or "main"),
+    }
+    access_token = os.environ.get("DPF_DATABRICKS_TOKEN") or str(
+        creds.get("access_token") or ""
+    )
+    if access_token:
+        db_kwargs["access_token"] = access_token
+    else:
+        db_kwargs["auth_type"] = os.environ.get("DPF_DATABRICKS_AUTH_TYPE") or str(
+            creds.get("auth_type") or "databricks-oauth"
+        )
+        client_id = os.environ.get("DPF_DATABRICKS_CLIENT_ID") or str(
+            creds.get("client_id") or ""
+        )
+        client_secret = os.environ.get("DPF_DATABRICKS_CLIENT_SECRET") or str(
+            creds.get("client_secret") or ""
+        )
+        if client_id and client_secret:
+            db_kwargs["oauth_client_id"] = client_id
+            db_kwargs["oauth_client_secret"] = client_secret
+    with databricks_sql.connect(**db_kwargs) as conn:
+        with conn.cursor() as cur:
+            cur.execute(query)
+            yield from _stream_cursor_rows(cur, batch_size)
 {% else %}
 
     raise NotImplementedError(

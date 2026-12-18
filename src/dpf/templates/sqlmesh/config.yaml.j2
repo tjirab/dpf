@@ -19,13 +19,44 @@ gateways:
       type: snowflake
       account: {{ "{{" }} env_var('DPF_SNOWFLAKE_ACCOUNT', '') {{ "}}" }}
       user: {{ "{{" }} env_var('DPF_SNOWFLAKE_USER', '') {{ "}}" }}
+{% if prod_auth == "key_pair" %}
+      private_key_path: {{ "{{" }} env_var('DPF_SNOWFLAKE_PRIVATE_KEY_PATH', '') {{ "}}" }}
+{{ "{%" }} if env_var('DPF_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE', '') {{ "%}" }}
+      private_key_passphrase: {{ "{{" }} env_var('DPF_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE', '') {{ "}}" }}
+{{ "{%" }} endif {{ "%}" }}
+{% elif prod_auth == "oidc" %}
+      authenticator: {{ "{{" }} env_var('DPF_SNOWFLAKE_AUTHENTICATOR', 'oauth') {{ "}}" }}
+{{ "{%" }} if env_var('DPF_SNOWFLAKE_TOKEN', '') {{ "%}" }}
+      token: {{ "{{" }} env_var('DPF_SNOWFLAKE_TOKEN', '') {{ "}}" }}
+{{ "{%" }} endif {{ "%}" }}
+{% elif prod_auth == "password" %}
       password: {{ "{{" }} env_var('DPF_SNOWFLAKE_PASSWORD', '') {{ "}}" }}
+{% else %}
+{{ "{%" }} if env_var('DPF_SNOWFLAKE_PRIVATE_KEY_PATH', '') {{ "%}" }}
+      private_key_path: {{ "{{" }} env_var('DPF_SNOWFLAKE_PRIVATE_KEY_PATH', '') {{ "}}" }}
+{{ "{%" }} if env_var('DPF_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE', '') {{ "%}" }}
+      private_key_passphrase: {{ "{{" }} env_var('DPF_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE', '') {{ "}}" }}
+{{ "{%" }} endif {{ "%}" }}
+{{ "{%" }} elif env_var('DPF_SNOWFLAKE_AUTHENTICATOR', '') or env_var('DPF_SNOWFLAKE_TOKEN', '') {{ "%}" }}
+      authenticator: {{ "{{" }} env_var('DPF_SNOWFLAKE_AUTHENTICATOR', 'oauth') {{ "}}" }}
+{{ "{%" }} if env_var('DPF_SNOWFLAKE_TOKEN', '') {{ "%}" }}
+      token: {{ "{{" }} env_var('DPF_SNOWFLAKE_TOKEN', '') {{ "}}" }}
+{{ "{%" }} endif {{ "%}" }}
+{{ "{%" }} else {{ "%}" }}
+      password: {{ "{{" }} env_var('DPF_SNOWFLAKE_PASSWORD', '') {{ "}}" }}
+{{ "{%" }} endif {{ "%}" }}
+{% endif %}
       warehouse: {{ "{{" }} env_var('DPF_SNOWFLAKE_WAREHOUSE', '') {{ "}}" }}
       database: {{ "{{" }} env_var('DPF_SNOWFLAKE_DATABASE', '') {{ "}}" }}
       role: {{ "{{" }} env_var('DPF_SNOWFLAKE_ROLE', '') {{ "}}" }}
 {% elif prod_engine == "bigquery" %}
       type: bigquery
+{% if prod_auth == "key_pair" %}
+      method: {{ "{{" }} env_var('DPF_BQ_METHOD', 'service-account') {{ "}}" }}
+      keyfile: {{ "{{" }} env_var('DPF_BQ_KEYFILE', '') {{ "}}" }}
+{% else %}
       method: {{ "{{" }} env_var('DPF_BQ_METHOD', 'oauth') {{ "}}" }}
+{% endif %}
       project: {{ "{{" }} env_var('DPF_BQ_PROJECT', '') {{ "}}" }}
       location: {{ "{{" }} env_var('DPF_BQ_LOCATION', 'US') {{ "}}" }}
 {% elif prod_engine == "postgres" %}
@@ -39,6 +70,26 @@ gateways:
       type: motherduck
       database: {{ "{{" }} env_var('DPF_MOTHERDUCK_DATABASE', 'md:analytics') {{ "}}" }}
       token: {{ "{{" }} env_var('DPF_MOTHERDUCK_TOKEN', '') {{ "}}" }}
+{% elif prod_engine == "databricks" %}
+      type: databricks
+      server_hostname: {{ "{{" }} env_var('DPF_DATABRICKS_HOST', '') {{ "}}" }}
+      http_path: {{ "{{" }} env_var('DPF_DATABRICKS_HTTP_PATH', '') {{ "}}" }}
+      catalog: {{ "{{" }} env_var('DPF_DATABRICKS_CATALOG', 'main') {{ "}}" }}
+{% if prod_auth == "password" %}
+      access_token: {{ "{{" }} env_var('DPF_DATABRICKS_TOKEN', '') {{ "}}" }}
+{% elif prod_auth == "oidc" %}
+      auth_type: {{ "{{" }} env_var('DPF_DATABRICKS_AUTH_TYPE', 'databricks-oauth') {{ "}}" }}
+      oauth_client_id: {{ "{{" }} env_var('DPF_DATABRICKS_CLIENT_ID', '') {{ "}}" }}
+      oauth_client_secret: {{ "{{" }} env_var('DPF_DATABRICKS_CLIENT_SECRET', '') {{ "}}" }}
+{% else %}
+{{ "{%" }} if env_var('DPF_DATABRICKS_TOKEN', '') {{ "%}" }}
+      access_token: {{ "{{" }} env_var('DPF_DATABRICKS_TOKEN', '') {{ "}}" }}
+{{ "{%" }} else {{ "%}" }}
+      auth_type: {{ "{{" }} env_var('DPF_DATABRICKS_AUTH_TYPE', 'databricks-oauth') {{ "}}" }}
+      oauth_client_id: {{ "{{" }} env_var('DPF_DATABRICKS_CLIENT_ID', '') {{ "}}" }}
+      oauth_client_secret: {{ "{{" }} env_var('DPF_DATABRICKS_CLIENT_SECRET', '') {{ "}}" }}
+{{ "{%" }} endif {{ "%}" }}
+{% endif %}
 {% endif %}
 {{ "{%" }} endif {{ "%}" }}
 

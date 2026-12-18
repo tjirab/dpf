@@ -1,6 +1,9 @@
 # BI & Consumption (`Streamlit`)
 
-The built-in BI provider (`dpf.providers.bi.StreamlitBiProvider`, `name = "streamlit"`) wires local and consumed marts into a ready-to-run Streamlit dashboard.
+The built-in BI provider (`dpf.providers.bi.StreamlitBiProvider`, `name = "streamlit"`) is an **optional starter template** that wires local and consumed marts into a ready-to-run Streamlit dashboard.
+
+!!! tip "Enterprise BI Tools (Looker, Hex, Power BI, Tableau)"
+    Teams consuming marts from external BI platforms can omit `capabilities.bi` and enable [`policies.generateContracts: true`](workspace.md#contractexporterworkspaceprovider-contracts) in `platform.yaml` to export BI-neutral YAML contracts, JSON Schemas, and OpenAPI specifications without generating Streamlit boilerplate.
 
 ---
 
@@ -31,7 +34,7 @@ capabilities:
 
 | Path | Ownership | Purpose |
 | :--- | :--- | :--- |
-| `bi/dpf_marts.py` | `[MANAGED]` | Exports `MARTS` metadata dictionary (schema, name, columns, keys, local DuckDB path) and `load_mart(mart_id)` query helper. |
+| `bi/dpf_marts.py` | `[MANAGED]` | Exports `MARTS` metadata dictionary (schema, name, columns, keys, container-safe DuckDB paths) and `load_mart(mart_id)` query helper with `prodAuth` & `secretProvider` hooks. |
 | `bi/app.py` | `[SCAFFOLD]` | Starter Streamlit app importing `MARTS` and `load_mart` from `bi/dpf_marts.py`. |
 
 Run the dashboard locally using standard `streamlit`:

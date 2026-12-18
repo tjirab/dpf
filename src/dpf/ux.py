@@ -277,6 +277,8 @@ def render_platform_details(console: Console, info: dict[str, Any]) -> None:
     )
     ws_table.add_row("API version", info["api_version"])
     ws_table.add_row("Production engine", info["defaults"]["prod_engine"])
+    ws_table.add_row("Production auth", info["defaults"].get("prod_auth", "auto"))
+    ws_table.add_row("Secret provider", info["defaults"].get("secret_provider", "env"))
     ws_table.add_row("Local engine", info["defaults"]["local_engine"])
     ws_table.add_row("Python default", info["defaults"]["python"])
     ws_table.add_row("Package manager", info["defaults"]["package_manager"])
@@ -302,6 +304,7 @@ def render_platform_details(console: Console, info: dict[str, Any]) -> None:
             "generate_codeowners",
             "generate_dagster",
             "generate_catalog",
+            "generate_contracts",
             "require_merge_primary_key",
             "enforce_consumer_separation",
         )
@@ -961,6 +964,7 @@ def prompt_init_options(
             SelectOption("bigquery", "bigquery", "Google Cloud BigQuery"),
             SelectOption("postgres", "postgres", "PostgreSQL (managed or self-hosted)"),
             SelectOption("motherduck", "motherduck", "Serverless cloud DuckDB via MotherDuck"),
+            SelectOption("databricks", "databricks", "Databricks Lakehouse SQL Warehouse"),
         ],
         default=prod_engine,
         console=out,
@@ -1058,6 +1062,12 @@ def prompt_init_options(
                     "Require uniqueKey or notNull contracts on marts",
                     checked=True,
                 ),
+                SelectOption(
+                    "generate_contracts",
+                    "Contracts",
+                    "Export BI-neutral contracts, JSON Schemas & OpenAPI (contracts/)",
+                    checked=False,
+                ),
             ],
             console=out,
         )
@@ -1071,6 +1081,7 @@ def prompt_init_options(
         "generate_codeowners": "generate_codeowners" in selected_policies,
         "generate_dagster": "generate_dagster" in selected_policies,
         "generate_catalog": "generate_catalog" in selected_policies,
+        "generate_contracts": "generate_contracts" in selected_policies,
         "enable_tff": "enable_tff" in selected_policies,
         "require_owner": "require_owner" in selected_policies,
         "require_domain_tag": "require_domain_tag" in selected_policies,

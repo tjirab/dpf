@@ -210,3 +210,38 @@ def test_discover_products_custom_root_symlinks_and_ignored_dirs(tmp_path: Path)
     (wrong_dir / "data-product.yaml").write_text(yaml.safe_dump(valid_payload), encoding="utf-8")
     with pytest.raises(ValueError, match="does not match metadata"):
         discover_products(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("prod_engine", "prod_auth", "secret_provider"),
+    [
+        ("databricks", "oidc", "aws_secrets_manager"),
+        ("snowflake", "key_pair", "gcp_secret_manager"),
+        ("bigquery", "key_pair", "vault"),
+        ("postgres", "password", "env"),
+        ("motherduck", "auto", "env"),
+    ],
+)
+def test_platform_defaults_prod_auth_secret_provider_and_contracts(
+    prod_engine: str, prod_auth: str, secret_provider: str
+) -> None:
+    cfg = PlatformConfig.model_validate(
+        {
+            "metadata": {"name": "acme"},
+            "defaults": {
+                "prodEngine": prod_engine,
+                "prodAuth": prod_auth,
+                "secretProvider": secret_provider,
+            },
+            "policies": {"generateContracts": True},
+        }
+    )
+    assert cfg.defaults.prod_engine == prod_engine
+    assert cfg.defaults.prod_auth == prod_auth
+    assert cfg.defaults.secret_provider == secret_provider
+    assert cfg.policies.generate_contracts is True
+
+    with pytest.raises(ValueError):
+        PlatformDefaults(prod_auth="invalid_auth")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        PlatformDefaults(secret_provider="unknown_vault")  # type: ignore[arg-type]

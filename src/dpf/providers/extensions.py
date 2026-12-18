@@ -1,8 +1,10 @@
-"""Horizontal Pass 2 extension providers (Dagster orchestrator bridge & static catalog)."""
+"""Horizontal Pass 2 extension providers (Dagster, Catalog, TFF, and Contract exporters)."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -136,4 +138,218 @@ class TffWorkspaceProvider:
                     ownership=FileOwnership.MANAGED,
                 )
             )
+        return files
+
+
+_SQL_JSON_TYPES: dict[str, dict[str, str]] = {
+    "BIGINT": {"type": "integer"},
+    "INT": {"type": "integer"},
+    "INTEGER": {"type": "integer"},
+    "SMALLINT": {"type": "integer"},
+    "DOUBLE": {"type": "number"},
+    "FLOAT": {"type": "number"},
+    "DECIMAL": {"type": "number"},
+    "NUMERIC": {"type": "number"},
+    "REAL": {"type": "number"},
+    "BOOLEAN": {"type": "boolean"},
+    "BOOL": {"type": "boolean"},
+    "DATE": {"type": "string", "format": "date"},
+    "TIMESTAMP": {"type": "string", "format": "date-time"},
+    "DATETIME": {"type": "string", "format": "date-time"},
+}
+
+
+def _sql_type_to_json_schema(sql_type: str) -> dict[str, str]:
+    base = sql_type.strip().upper().split("(", 1)[0]
+    return dict(_SQL_JSON_TYPES.get(base, {"type": "string"}))
+
+
+class ContractExporterWorkspaceProvider:
+    """Horizontal provider exporting BI-neutral YAML contracts, JSON Schemas, and OpenAPI."""
+
+    name = "contracts"
+
+    def resolve(self, workspace_ir: WorkspaceIR) -> list[FileSpec]:
+        if not workspace_ir.platform.policies.generate_contracts:
+            return []
+
+        platform = workspace_ir.platform
+        platform_name = platform.metadata.name
+        files: list[FileSpec] = []
+        marts_contract: list[dict[str, Any]] = []
+        openapi_paths: dict[str, Any] = {
+            "/marts": {
+                "get": {
+                    "summary": "List contracted data product marts",
+                    "operationId": "listMarts",
+                    "responses": {
+                        "200": {
+                            "description": "Available contracted marts",
+                            "content": {
+                                "application/json": {
+                                    "schema": {
+                                        "type": "object",
+                                        "properties": {
+                                            "marts": {
+                                                "type": "array",
+                                                "items": {"type": "string"},
+                                            }
+                                        },
+                                    }
+                                }
+                            },
+                        }
+                    },
+                }
+            }
+        }
+        openapi_schemas: dict[str, Any] = {}
+
+        for product in sorted(workspace_ir.products, key=lambda p: p.manifest.qualified_id):
+            dp = product.manifest
+            for mart in product.exposed_marts:
+                mart_id = f"{mart.schema_name}.{mart.name}"
+                schema_rel = f"contracts/schemas/{mart_id}.schema.json"
+                not_null_set = set(mart.not_null)
+                unique_set = set(mart.unique_key)
+                required_cols = list(dict.fromkeys([*mart.unique_key, *mart.not_null]))
+
+                properties: dict[str, Any] = {}
+                columns_meta: list[dict[str, Any]] = []
+                for col_name, sql_type in mart.columns.items():
+                    json_prop = _sql_type_to_json_schema(sql_type)
+                    properties[col_name] = json_prop
+                    columns_meta.append(
+                        {
+                            "name": col_name,
+                            "sqlType": sql_type,
+                            "jsonType": json_prop["type"],
+                            "nullable": (
+                                col_name not in not_null_set and col_name not in unique_set
+                            ),
+                            "primaryKey": col_name in unique_set,
+                        }
+                    )
+
+                schema_doc = {
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "$id": f"https://dpf.dev/schemas/{platform_name}/{mart_id}.schema.json",
+                    "title": mart_id,
+                    "description": f"Contracted mart {mart.name} exposed by {dp.qualified_id}",
+                    "type": "object",
+                    "required": required_cols,
+                    "properties": properties,
+                    "additionalProperties": True,
+                    "x-dpf": {
+                        "product": dp.qualified_id,
+                        "domain": dp.metadata.domain,
+                        "owner": dp.metadata.owner,
+                        "schema": mart.schema_name,
+                        "table": mart.name,
+                        "uniqueKey": list(mart.unique_key),
+                        "notNull": list(mart.not_null),
+                    },
+                }
+                files.append(
+                    FileSpec(
+                        relative_path=Path(schema_rel),
+                        content=json.dumps(schema_doc, indent=2),
+                        ownership=FileOwnership.MANAGED,
+                    )
+                )
+
+                marts_contract.append(
+                    {
+                        "id": mart_id,
+                        "product": dp.qualified_id,
+                        "domain": dp.metadata.domain,
+                        "owner": dp.metadata.owner,
+                        "tags": list(dp.metadata.tags),
+                        "schema": mart.schema_name,
+                        "table": mart.name,
+                        "uniqueKey": list(mart.unique_key),
+                        "notNull": list(mart.not_null),
+                        "columns": columns_meta,
+                        "jsonSchema": schema_rel,
+                        "upstream": list(dp.consumes),
+                    }
+                )
+
+                openapi_schemas[mart_id] = {
+                    "type": "object",
+                    "required": required_cols,
+                    "properties": properties,
+                }
+                openapi_paths[f"/marts/{mart_id}"] = {
+                    "get": {
+                        "summary": f"Read rows from {mart_id}",
+                        "operationId": f"read_{mart.schema_name}_{mart.name}",
+                        "parameters": [
+                            {
+                                "name": "limit",
+                                "in": "query",
+                                "required": False,
+                                "schema": {"type": "integer", "minimum": 1},
+                            }
+                        ],
+                        "responses": {
+                            "200": {
+                                "description": f"Rows from {mart_id}",
+                                "content": {
+                                    "application/json": {
+                                        "schema": {
+                                            "type": "object",
+                                            "properties": {
+                                                "mart": {"type": "string"},
+                                                "count": {"type": "integer"},
+                                                "rows": {
+                                                    "type": "array",
+                                                    "items": {
+                                                        "$ref": f"#/components/schemas/{mart_id}"
+                                                    },
+                                                },
+                                            },
+                                        }
+                                    }
+                                },
+                            }
+                        },
+                    }
+                }
+
+        contracts_doc = {
+            "contractVersion": "1.0.0",
+            "platform": {
+                "name": platform_name,
+                "prodEngine": platform.defaults.prod_engine,
+            },
+            "marts": marts_contract,
+        }
+        openapi_doc = {
+            "openapi": "3.1.0",
+            "info": {
+                "title": f"{platform_name} Data Product Contracts",
+                "version": "1.0.0",
+                "description": (
+                    "BI-neutral OpenAPI contract specification for exposed data product marts."
+                ),
+            },
+            "paths": openapi_paths,
+            "components": {"schemas": openapi_schemas},
+        }
+
+        files.extend(
+            [
+                FileSpec(
+                    relative_path=Path("contracts/contracts.yaml"),
+                    content=yaml.safe_dump(contracts_doc, sort_keys=False),
+                    ownership=FileOwnership.MANAGED,
+                ),
+                FileSpec(
+                    relative_path=Path("contracts/openapi.yaml"),
+                    content=yaml.safe_dump(openapi_doc, sort_keys=False),
+                    ownership=FileOwnership.MANAGED,
+                ),
+            ]
+        )
         return files
