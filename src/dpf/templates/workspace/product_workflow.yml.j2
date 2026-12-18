@@ -5,36 +5,74 @@ on:
   schedule:
     - cron: "{{ schedule }}"
 {% endif %}
+{% if schedule and has_transformation and transformation_provider != "dbt" %}
   workflow_dispatch:
+    inputs:
+      mode:
+        description: SQLMesh execution mode
+        required: true
+        default: run
+        type: choice
+        options:
+          - run
+          - plan
+{% else %}
+  workflow_dispatch:
+{% endif %}
   push:
     branches: [main]
     paths:
       - "{{ product_path }}/**"
 
+concurrency:
+  group: product-{{ qualified_id }}-${{ "{{" }} github.ref {{ "}}" }}
+  cancel-in-progress: false
+
 jobs:
   run-product:
     runs-on: ubuntu-latest
+    environment: {{ prod_environment }}
     env:
-      DPF_ENV: local
+{% for key, value in workflow_env.items() %}
+      {{ key }}: "{{ value }}"
+{% endfor %}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv sync --project {{ product_path }}
-      - name: Run {{ qualified_id }} pipeline
-        env:
-          DPF_LOCAL_DUCKDB_PATH: ${{ "{{" }} github.workspace {{ "}}" }}/{{ product_path }}/local_data/warehouse.duckdb
+      - name: Install product dependencies
         run: |
+          if [ -f {{ product_path }}/uv.lock ]; then
+            uv sync --frozen --project {{ product_path }}{% if has_prod_deps %} --extra prod{% endif %}
+          else
+            uv sync --project {{ product_path }}{% if has_prod_deps %} --extra prod{% endif %}
+          fi
 {% if has_ingestion %}
-          uv run --project {{ product_path }} python {{ product_path }}/ingest/pipeline.py
+      - name: Ingest ({{ qualified_id }})
+        run: uv run --no-sync --project {{ product_path }} python {{ product_path }}/ingest/pipeline.py
 {% endif %}
 {% if has_transformation %}
 {% if transformation_provider == "dbt" %}
-          uv run --project {{ product_path }} dbt build --project-dir {{ product_path }}/transform --profiles-dir {{ product_path }}/transform
+      - name: Transform with dbt ({{ qualified_id }})
+        run: uv run --no-sync --project {{ product_path }} dbt build --project-dir {{ product_path }}/transform --profiles-dir {{ product_path }}/transform
 {% else %}
-          uv run --project {{ product_path }} sqlmesh -p {{ product_path }}/transform test
-          uv run --project {{ product_path }} sqlmesh -p {{ product_path }}/transform plan --no-prompts --auto-apply
+{% if schedule %}
+      - name: Deploy SQLMesh plan ({{ qualified_id }})
+        if: ${{ "{{" }} github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'plan') {{ "}}" }}
+        run: |
+          uv run --no-sync --project {{ product_path }} sqlmesh -p {{ product_path }}/transform test
+          uv run --no-sync --project {{ product_path }} sqlmesh -p {{ product_path }}/transform plan --no-prompts --auto-apply
+      - name: Run SQLMesh schedule ({{ qualified_id }})
+        if: ${{ "{{" }} github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'plan') {{ "}}" }}
+        run: uv run --no-sync --project {{ product_path }} sqlmesh -p {{ product_path }}/transform run
+{% else %}
+      - name: Deploy SQLMesh plan ({{ qualified_id }})
+        run: |
+          uv run --no-sync --project {{ product_path }} sqlmesh -p {{ product_path }}/transform test
+          uv run --no-sync --project {{ product_path }} sqlmesh -p {{ product_path }}/transform plan --no-prompts --auto-apply
+{% endif %}
 {% endif %}
 {% endif %}
 {% if has_export %}
-          uv run --project {{ product_path }} python {{ product_path }}/export/pipeline.py
+      - name: Export ({{ qualified_id }})
+        run: uv run --no-sync --project {{ product_path }} python {{ product_path }}/export/pipeline.py
 {% endif %}

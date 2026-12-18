@@ -15,7 +15,7 @@ Pass 2 providers implement `WorkspaceCapabilityProvider` (`dpf.ir`) and receive 
 ### `GitHubActionsWorkspaceProvider` (`github_actions`)
 
 - When `platform.policies.generateCiWorkflow` is `true`, emits `.github/workflows/dpf-check.yml` for PRs and pushes to `main` (runs `dpf check` when `policies.enforceManagedCheckInCI` is `true`, plus `dpf affected --json` matrix running `dpf dev` per impacted product).
-- When `platform.policies.generateProductWorkflows` is `true`, emits `.github/workflows/product-<domain>-<name>.yml` for each managed product (scheduled via `capabilities.ingestion.schedule` if present).
+- When `platform.policies.generateProductWorkflows` is `true`, emits `.github/workflows/product-<domain>-<name>.yml` for each managed product targeting `defaults.prodEnvironment` with `DPF_ENV=prod`, `[project.optional-dependencies].prod` extras, engine/export `vars` & `secrets`, and `sqlmesh plan` (on push) vs. `sqlmesh run` (on `capabilities.ingestion.schedule` if present).
 
 ### `CodeownersWorkspaceProvider` (`codeowners`)
 

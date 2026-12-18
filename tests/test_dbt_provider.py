@@ -372,7 +372,7 @@ def test_dbt_end_to_end_synthesis_ci_dagster_doctor_and_runner(
         encoding="utf-8"
     )
     assert (
-        "uv run --project products/billing/invoices dbt build "
+        "uv run --no-sync --project products/billing/invoices dbt build "
         "--project-dir products/billing/invoices/transform" in wf
     )
 

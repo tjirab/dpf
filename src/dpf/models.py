@@ -60,10 +60,21 @@ class PlatformDefaults(_StrictModel):
     package_manager: Literal["uv"] = Field(default="uv", alias="packageManager")
     local_engine: Literal["duckdb"] = Field(default="duckdb", alias="localEngine")
     prod_engine: ProdEngine = Field(default="snowflake", alias="prodEngine")
+    prod_environment: str = Field(default="prod", alias="prodEnvironment")
     prod_auth: ProdAuth = Field(default="auto", alias="prodAuth")
     secret_provider: SecretProvider = Field(default="env", alias="secretProvider")
     dpf_version: str | None = Field(default=None, alias="dpfVersion")
     products_dir: str = Field(default="products", alias="productsDir")
+
+    @field_validator("prod_environment")
+    @classmethod
+    def _validate_prod_environment(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned or any(ch in value for ch in ("\n", "\r", '"', "'")):
+            raise ValueError(
+                "defaults.prodEnvironment must be a non-empty single-line environment name"
+            )
+        return cleaned
 
     @field_validator("products_dir")
     @classmethod

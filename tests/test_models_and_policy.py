@@ -245,3 +245,32 @@ def test_platform_defaults_prod_auth_secret_provider_and_contracts(
         PlatformDefaults(prod_auth="invalid_auth")  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         PlatformDefaults(secret_provider="unknown_vault")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("raw_env", "expected"),
+    [
+        ("prod", "prod"),
+        (" production ", "production"),
+        ("prd-us-east", "prd-us-east"),
+    ],
+)
+def test_platform_defaults_prod_environment_valid(raw_env: str, expected: str) -> None:
+    assert PlatformDefaults().prod_environment == "prod"
+    assert PlatformDefaults(prod_environment=raw_env).prod_environment == expected
+
+
+@pytest.mark.parametrize(
+    "bad_env",
+    [
+        "",
+        "   ",
+        "prod\nline",
+        "prod\r",
+        'prod"env',
+        "prod'env",
+    ],
+)
+def test_platform_defaults_prod_environment_invalid(bad_env: str) -> None:
+    with pytest.raises(ValueError, match="defaults.prodEnvironment"):
+        PlatformDefaults(prod_environment=bad_env)

@@ -119,13 +119,13 @@ def test_multi_engine_workspace_isolates_product_pyprojects_and_executes_isolate
     invoices_wf = (repo / ".github" / "workflows" / "product-billing-invoices.yml").read_text(
         encoding="utf-8"
     )
-    assert "uv sync --project products/billing/invoices" in invoices_wf
+    assert "uv sync --project products/billing/invoices --extra prod" in invoices_wf
     assert (
-        "uv run --project products/billing/invoices "
+        "uv run --no-sync --project products/billing/invoices "
         "python products/billing/invoices/ingest/pipeline.py" in invoices_wf
     )
     assert (
-        "uv run --project products/billing/invoices "
+        "uv run --no-sync --project products/billing/invoices "
         "sqlmesh -p products/billing/invoices/transform test" in invoices_wf
     )
 

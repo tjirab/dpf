@@ -201,6 +201,7 @@ def _build_workspace_metadata(
         "api_version": platform.api_version,
         "defaults": {
             "prod_engine": platform.defaults.prod_engine,
+            "prod_environment": platform.defaults.prod_environment,
             "prod_auth": platform.defaults.prod_auth,
             "secret_provider": platform.defaults.secret_provider,
             "local_engine": platform.defaults.local_engine,
