@@ -76,12 +76,31 @@ def _builtin_policy_rules() -> list[PolicyRule]:
     return [_instantiate_provider(mod, cls) for _, mod, cls in _BUILTIN_POLICY_SPECS]
 
 
-def _load_group_plugins(group: str) -> list[tuple[object, str]]:
+def _entry_point_dist_name(ep: Any) -> str:
+    dist = getattr(ep, "dist", None)
+    return dist.name if dist else "external"
+
+
+def _ordered_entry_points(group: str) -> list[Any]:
+    """Return group entry points with `dpf` entries ordered before external plugins."""
+    return sorted(
+        metadata.entry_points(group=group),
+        key=lambda ep: 0 if _entry_point_dist_name(ep) == "dpf" else 1,
+    )
+
+
+def _load_group_plugins(
+    group: str, builtin_names: Iterable[str] = ()
+) -> list[tuple[object, str]]:
+    builtin_set = set(builtin_names)
     loaded: list[tuple[object, str]] = []
-    for ep in metadata.entry_points(group=group):
+    for ep in _ordered_entry_points(group):
+        dist_name = _entry_point_dist_name(ep)
+        ep_name = getattr(ep, "name", None)
+        if dist_name == "dpf" and ep_name in builtin_set:
+            continue
         cls_or_factory = ep.load()
         instance = cls_or_factory() if callable(cls_or_factory) else cls_or_factory
-        dist_name = ep.dist.name if ep.dist else "external"
         loaded.append((instance, f"entry_point:{dist_name}"))
     return loaded
 
@@ -92,7 +111,7 @@ def load_product_providers() -> list[ProductCapabilityProvider]:
     resolved: list[ProductCapabilityProvider] = []
     for group in PRODUCT_GROUPS:
         by_name: dict[str, ProductCapabilityProvider] = {p.name: p for p in builtins[group]}
-        for plugin, _ in _load_group_plugins(group):
+        for plugin, _ in _load_group_plugins(group, by_name):
             provider: ProductCapabilityProvider = plugin  # type: ignore[assignment]
             by_name[provider.name] = provider
         resolved.extend(by_name.values())
@@ -104,7 +123,7 @@ def load_workspace_providers() -> list[WorkspaceCapabilityProvider]:
     by_name: dict[str, WorkspaceCapabilityProvider] = {
         p.name: p for p in _builtin_workspace_providers()
     }
-    for plugin, _ in _load_group_plugins(WORKSPACE_GROUP):
+    for plugin, _ in _load_group_plugins(WORKSPACE_GROUP, by_name):
         provider: WorkspaceCapabilityProvider = plugin  # type: ignore[assignment]
         by_name[provider.name] = provider
     return list(by_name.values())
@@ -113,7 +132,7 @@ def load_workspace_providers() -> list[WorkspaceCapabilityProvider]:
 def load_policy_rules() -> list[PolicyRule]:
     """Load ordered workspace policy/fitness rules (builtins + entry_points)."""
     by_name: dict[str, PolicyRule] = {r.name: r for r in _builtin_policy_rules()}
-    for plugin, _ in _load_group_plugins(POLICY_GROUP):
+    for plugin, _ in _load_group_plugins(POLICY_GROUP, by_name):
         rule: PolicyRule = plugin  # type: ignore[assignment]
         by_name[rule.name] = rule
     return list(by_name.values())
@@ -121,8 +140,8 @@ def load_policy_rules() -> list[PolicyRule]:
 
 def _list_group_sources(group: str, builtin_names: Iterable[str]) -> dict[str, str]:
     sources: dict[str, str] = {name: "builtin" for name in builtin_names}
-    for ep in metadata.entry_points(group=group):
-        dist_name = ep.dist.name if ep.dist else "external"
+    for ep in _ordered_entry_points(group):
+        dist_name = _entry_point_dist_name(ep)
         ep_name = getattr(ep, "name", None)
         if dist_name == "dpf" and ep_name in sources:
             sources[ep_name] = f"entry_point:{dist_name}"

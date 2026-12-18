@@ -18,7 +18,15 @@ from dpf.models import (
     LoadedProduct,
     PlatformConfig,
 )
-from dpf.plugins import BI_GROUP, list_registered_providers, load_product_providers
+from dpf.plugins import (
+    BI_GROUP,
+    POLICY_GROUP,
+    WORKSPACE_GROUP,
+    list_registered_providers,
+    load_policy_rules,
+    load_product_providers,
+    load_workspace_providers,
+)
 from dpf.policy import validate_workspace
 from dpf.providers.bi import StreamlitBiProvider
 
@@ -67,6 +75,117 @@ def test_plugins_cli_and_external_bi_entry_point(monkeypatch: pytest.MonkeyPatch
         p.group == BI_GROUP
         and p.name == "evidence"
         and p.source == "entry_point:dpf-plugin-evidence"
+        for p in listed
+    )
+
+
+@pytest.mark.parametrize("dpf_first", [True, False])
+@pytest.mark.parametrize(
+    ("group", "plugin_name", "loader"),
+    [
+        (BI_GROUP, "streamlit", load_product_providers),
+        (WORKSPACE_GROUP, "catalog", load_workspace_providers),
+        (POLICY_GROUP, "capability_fitness", load_policy_rules),
+    ],
+)
+def test_external_entry_point_overrides_builtin_deterministically(
+    monkeypatch: pytest.MonkeyPatch,
+    dpf_first: bool,
+    group: str,
+    plugin_name: str,
+    loader: object,
+) -> None:
+    class _OverridePlugin:
+        name = plugin_name
+
+    class _FakeDist:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+    class _BuiltinEP:
+        name = plugin_name
+        dist = _FakeDist("dpf")
+
+        def load(self) -> object:
+            raise AssertionError("dpf built-in entry point should not be loaded")
+
+    class _ExternalEP:
+        name = plugin_name
+        dist = _FakeDist("acme-dpf-overrides")
+
+        def load(self) -> object:
+            return _OverridePlugin
+
+    eps = [_BuiltinEP(), _ExternalEP()] if dpf_first else [_ExternalEP(), _BuiltinEP()]
+    target_group = group
+
+    def _fake_entry_points(*, group: str) -> list[object]:
+        return eps if group == target_group else []
+
+    monkeypatch.setattr("dpf.plugins.metadata.entry_points", _fake_entry_points)
+
+    loaded = loader()  # type: ignore[operator]
+    matched = [item for item in loaded if item.name == plugin_name]
+    assert len(matched) == 1
+    assert isinstance(matched[0], _OverridePlugin)
+
+    listed = list_registered_providers()
+    assert any(
+        p.group == target_group
+        and p.name == plugin_name
+        and p.source == "entry_point:acme-dpf-overrides"
+        for p in listed
+    )
+
+
+@pytest.mark.parametrize("dpf_first", [True, False])
+def test_nameless_dpf_entry_point_does_not_overwrite_distless_external(
+    monkeypatch: pytest.MonkeyPatch,
+    dpf_first: bool,
+) -> None:
+    class _DpfPlugin:
+        name = "capability_fitness"
+
+    class _ExternalPlugin:
+        name = "capability_fitness"
+
+    class _DpfDist:
+        name = "dpf"
+
+    class _NamelessDpfEP:
+        name = None
+        dist = _DpfDist()
+
+        def load(self) -> object:
+            return _DpfPlugin
+
+    class _DistlessExternalEP:
+        name = "capability_fitness"
+        dist = None
+
+        def load(self) -> object:
+            return _ExternalPlugin
+
+    eps = (
+        [_NamelessDpfEP(), _DistlessExternalEP()]
+        if dpf_first
+        else [_DistlessExternalEP(), _NamelessDpfEP()]
+    )
+
+    monkeypatch.setattr(
+        "dpf.plugins.metadata.entry_points",
+        lambda *, group: eps if group == POLICY_GROUP else [],
+    )
+
+    rules = load_policy_rules()
+    cap_rule = next(r for r in rules if r.name == "capability_fitness")
+    assert isinstance(cap_rule, _ExternalPlugin)
+
+    listed = list_registered_providers()
+    assert any(
+        p.group == POLICY_GROUP
+        and p.name == "capability_fitness"
+        and p.source == "entry_point:external"
         for p in listed
     )
 
