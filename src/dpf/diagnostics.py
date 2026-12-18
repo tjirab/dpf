@@ -204,6 +204,8 @@ def _build_workspace_metadata(
             "prod_environment": platform.defaults.prod_environment,
             "prod_auth": platform.defaults.prod_auth,
             "secret_provider": platform.defaults.secret_provider,
+            "sqlmesh_state_backend": platform.defaults.sqlmesh_state_backend,
+            "sqlmesh_state_schema": platform.defaults.sqlmesh_state_schema,
             "local_engine": platform.defaults.local_engine,
             "python": platform.defaults.python,
             "package_manager": platform.defaults.package_manager,

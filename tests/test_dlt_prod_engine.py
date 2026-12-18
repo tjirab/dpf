@@ -28,7 +28,7 @@ from dpf.providers.dlt import (
     dlt_prod_dependencies,
     secret_provider_dependencies,
 )
-from dpf.providers.sqlmesh import SqlmeshTransformationProvider
+from dpf.providers.sqlmesh import SqlmeshTransformationProvider, sqlmesh_prod_dependencies
 
 
 def _write_manifest(repo: Path, domain: str, name: str, payload: dict[str, Any]) -> Path:
@@ -1267,3 +1267,358 @@ def test_export_streaming_databricks_snowflake_auth_and_secret_hooks(
     list(sf_ns["read_mart_invoices"]())
     assert sf_calls[-1]["authenticator"] == "oauth"
     assert sf_calls[-1]["token"] == "oidc_tok"
+
+
+@pytest.mark.parametrize(
+    ("prod_engine", "state_backend", "expected"),
+    [
+        ("snowflake", "auto", ["sqlmesh[snowflake]>=0.140.0"]),
+        ("bigquery", "auto", ["sqlmesh[bigquery]>=0.140.0"]),
+        ("postgres", "auto", ["sqlmesh[postgres]>=0.140.0"]),
+        ("motherduck", "auto", []),
+        ("databricks", "auto", ["sqlmesh[databricks]>=0.140.0", "sqlmesh[postgres]>=0.140.0"]),
+        ("snowflake", "postgres", ["sqlmesh[snowflake]>=0.140.0", "sqlmesh[postgres]>=0.140.0"]),
+        ("postgres", "postgres", ["sqlmesh[postgres]>=0.140.0"]),
+        ("motherduck", "postgres", ["sqlmesh[postgres]>=0.140.0"]),
+        ("snowflake", "engine", ["sqlmesh[snowflake]>=0.140.0"]),
+        ("motherduck", "engine", []),
+    ],
+)
+def test_sqlmesh_prod_dependencies_unit(
+    prod_engine: str, state_backend: str, expected: list[str]
+) -> None:
+    assert sqlmesh_prod_dependencies(prod_engine, state_backend=state_backend) == expected
+
+
+@pytest.mark.parametrize(
+    "prod_engine", ["snowflake", "bigquery", "postgres", "motherduck", "databricks"]
+)
+def test_sqlmesh_config_prod_state_connection_and_dialect_across_engines(
+    tmp_path: Path, cli_runner: CliRunner, prod_engine: str
+) -> None:
+    from jinja2 import Environment, StrictUndefined
+
+    repo = tmp_path / f"repo_{prod_engine}"
+    assert (
+        cli_runner.invoke(
+            main, ["init", "acme", "--path", str(repo), "--prod-engine", prod_engine]
+        ).exit_code
+        == 0
+    )
+    assert (
+        cli_runner.invoke(
+            main, ["product", "add", "billing/invoices", "--path", str(repo)]
+        ).exit_code
+        == 0
+    )
+
+    cfg_raw = (
+        repo / "products" / "billing" / "invoices" / "transform" / "config.yaml"
+    ).read_text(encoding="utf-8")
+
+    def _render_cfg(raw: str, env_overrides: dict[str, str]) -> dict[str, Any]:
+        jenv = Environment(undefined=StrictUndefined)
+        jenv.globals["env_var"] = lambda k, d="", _o=env_overrides: _o.get(k, d)
+        return yaml.safe_load(jenv.from_string(raw).render())
+
+    # 1. DPF_ENV=local omits prod gateway completely
+    local_cfg = _render_cfg(cfg_raw, {})
+    assert local_cfg["default_gateway"] == "local"
+    assert "local" in local_cfg["gateways"]
+    assert "prod" not in local_cfg["gateways"]
+    assert local_cfg["model_defaults"]["dialect"] == "duckdb"
+
+    # 2. DPF_ENV=prod default ('auto') sets valid state_connection per engine
+    prod_cfg = _render_cfg(cfg_raw, {"DPF_ENV": "prod", "DPF_PG_SSLMODE": "require"})
+    assert prod_cfg["default_gateway"] == "prod"
+    prod_gw = prod_cfg["gateways"]["prod"]
+    assert prod_gw["connection"]["type"] == prod_engine
+    expected_auto_state_type = "postgres" if prod_engine == "databricks" else prod_engine
+    assert prod_gw["state_connection"]["type"] == expected_auto_state_type
+    assert "state_schema" not in prod_gw
+
+    # 3. DPF_SQLMESH_STATE_URL variants (Postgres, IPv6, DuckDB, MotherDuck)
+    pg_url_cfg = _render_cfg(
+        cfg_raw,
+        {
+            "DPF_ENV": "prod",
+            "DPF_SQLMESH_STATE_URL": (
+                "postgresql://sqlmesh:s3cr3t@state.internal:5433/mesh_state"
+                "?sslmode=require&connect_timeout=5"
+            ),
+            "DPF_SQLMESH_STATE_SCHEMA": "mesh_meta",
+        },
+    )
+    assert pg_url_cfg["gateways"]["prod"]["state_connection"] == {
+        "type": "postgres",
+        "host": "state.internal",
+        "port": 5433,
+        "user": "sqlmesh",
+        "password": "s3cr3t",
+        "database": "mesh_state",
+        "sslmode": "require",
+    }
+    assert pg_url_cfg["gateways"]["prod"]["state_schema"] == "mesh_meta"
+
+    special_url_cfg = _render_cfg(
+        cfg_raw,
+        {
+            "DPF_ENV": "prod",
+            "DPF_SQLMESH_STATE_URL": "postgres://user:p@ss:word@db.example.com/state_db",
+        },
+    )
+    assert special_url_cfg["gateways"]["prod"]["state_connection"] == {
+        "type": "postgres",
+        "host": "db.example.com",
+        "port": 5432,
+        "user": "user",
+        "password": "p@ss:word",
+        "database": "state_db",
+    }
+
+    ipv6_cfg = _render_cfg(
+        cfg_raw,
+        {"DPF_ENV": "prod", "DPF_SQLMESH_STATE_URL": "postgresql://[::1]:5434/ipv6_state"},
+    )
+    assert ipv6_cfg["gateways"]["prod"]["state_connection"] == {
+        "type": "postgres",
+        "host": "::1",
+        "port": 5434,
+        "user": "",
+        "password": "",
+        "database": "ipv6_state",
+    }
+    ipv6_default_cfg = _render_cfg(
+        cfg_raw,
+        {"DPF_ENV": "prod", "DPF_SQLMESH_STATE_URL": "postgresql://[::1]/ipv6_default"},
+    )
+    assert ipv6_default_cfg["gateways"]["prod"]["state_connection"]["port"] == 5432
+
+    duck_file_cfg = _render_cfg(
+        cfg_raw,
+        {"DPF_ENV": "prod", "DPF_SQLMESH_STATE_URL": "duckdb:///var/lib/sqlmesh/state.duckdb"},
+    )
+    assert duck_file_cfg["gateways"]["prod"]["state_connection"] == {
+        "type": "duckdb",
+        "database": "/var/lib/sqlmesh/state.duckdb",
+    }
+    duck_mem_cfg = _render_cfg(
+        cfg_raw,
+        {"DPF_ENV": "prod", "DPF_SQLMESH_STATE_URL": "duckdb://:memory:"},
+    )
+    assert duck_mem_cfg["gateways"]["prod"]["state_connection"] == {"type": "duckdb"}
+
+    md_cfg = _render_cfg(
+        cfg_raw,
+        {
+            "DPF_ENV": "prod",
+            "DPF_SQLMESH_STATE_URL": "md:sqlmesh_state",
+            "DPF_MOTHERDUCK_TOKEN": "md_tok",
+        },
+    )
+    assert md_cfg["gateways"]["prod"]["state_connection"] == {
+        "type": "motherduck",
+        "database": "md:sqlmesh_state",
+        "token": "md_tok",
+    }
+
+    # 4. DPF_SQLMESH_STATE_HOST discrete env vars
+    host_cfg = _render_cfg(
+        cfg_raw,
+        {
+            "DPF_ENV": "prod",
+            "DPF_SQLMESH_STATE_HOST": "state.pg.internal",
+            "DPF_SQLMESH_STATE_PORT": "5439",
+            "DPF_SQLMESH_STATE_USER": "state_u",
+            "DPF_SQLMESH_STATE_PASSWORD": "pw",
+            "DPF_SQLMESH_STATE_DATABASE": "state_db",
+            "DPF_SQLMESH_STATE_SSLMODE": "verify-full",
+        },
+    )
+    assert host_cfg["gateways"]["prod"]["state_connection"] == {
+        "type": "postgres",
+        "host": "state.pg.internal",
+        "port": 5439,
+        "user": "state_u",
+        "password": "pw",
+        "database": "state_db",
+        "sslmode": "verify-full",
+    }
+
+    # 5. sqlmeshStateBackend: postgres + sqlmeshStateSchema in platform.yaml
+    plat_path = repo / "platform.yaml"
+    plat = yaml.safe_load(plat_path.read_text(encoding="utf-8"))
+    plat["defaults"]["sqlmeshStateBackend"] = "postgres"
+    plat["defaults"]["sqlmeshStateSchema"] = "platform_state"
+    plat_path.write_text(yaml.safe_dump(plat, sort_keys=False), encoding="utf-8")
+    assert cli_runner.invoke(main, ["sync", "--path", str(repo)]).exit_code == 0
+
+    pg_backend_raw = (
+        repo / "products" / "billing" / "invoices" / "transform" / "config.yaml"
+    ).read_text(encoding="utf-8")
+    pg_backend_cfg = _render_cfg(
+        pg_backend_raw, {"DPF_ENV": "prod", "DPF_PG_HOST": "pg.prod", "DPF_PG_SSLMODE": "require"}
+    )
+    assert pg_backend_cfg["gateways"]["prod"]["state_connection"]["type"] == "postgres"
+    assert pg_backend_cfg["gateways"]["prod"]["state_connection"]["host"] == "pg.prod"
+    assert pg_backend_cfg["gateways"]["prod"]["state_connection"]["sslmode"] == "require"
+    assert pg_backend_cfg["gateways"]["prod"]["state_schema"] == "platform_state"
+
+    member_prod = tomllib.loads(
+        (repo / "products" / "billing" / "invoices" / "pyproject.toml").read_text(encoding="utf-8")
+    )["project"]["optional-dependencies"]["prod"]
+    assert "sqlmesh[postgres]>=0.140.0" in member_prod
+
+    # 6. sqlmeshStateBackend: engine (for non-databricks engines)
+    if prod_engine != "databricks":
+        plat["defaults"]["sqlmeshStateBackend"] = "engine"
+        plat["defaults"]["sqlmeshStateSchema"] = None
+        plat_path.write_text(yaml.safe_dump(plat, sort_keys=False), encoding="utf-8")
+        assert cli_runner.invoke(main, ["sync", "--path", str(repo)]).exit_code == 0
+        eng_raw = (
+            repo / "products" / "billing" / "invoices" / "transform" / "config.yaml"
+        ).read_text(encoding="utf-8")
+        eng_cfg = _render_cfg(
+            eng_raw,
+            {"DPF_ENV": "prod", "DPF_SQLMESH_STATE_URL": "postgresql://ignored/db"},
+        )
+        assert eng_cfg["gateways"]["prod"]["state_connection"]["type"] == prod_engine
+
+    # 7. SQLMesh dialect transpilation compatibility check (if sqlglot installed)
+    import importlib.util
+
+    if importlib.util.find_spec("sqlglot") is not None:
+        import sqlglot
+
+        stg_sql = (
+            repo
+            / "products"
+            / "billing"
+            / "invoices"
+            / "transform"
+            / "models"
+            / "staging"
+            / "stg_invoices.sql"
+        ).read_text(encoding="utf-8")
+        select_sql = "SELECT " + stg_sql.split("SELECT", 1)[1]
+        target_dialect = "duckdb" if prod_engine == "motherduck" else prod_engine
+        transpiled = sqlglot.transpile(select_sql, read="duckdb", write=target_dialect)
+        assert len(transpiled) == 1 and "sample_value" in transpiled[0]
+
+
+@pytest.mark.parametrize(
+    ("prod_engine", "expected_root_prod"),
+    [
+        (
+            "snowflake",
+            [
+                "dlt[snowflake]>=1.4.0",
+                "sqlmesh[snowflake]>=0.140.0",
+                "dbt-snowflake>=1.8.0",
+            ],
+        ),
+        (
+            "bigquery",
+            [
+                "dlt[bigquery]>=1.4.0",
+                "sqlmesh[bigquery]>=0.140.0",
+                "dbt-bigquery>=1.8.0",
+            ],
+        ),
+        (
+            "postgres",
+            [
+                "dlt[postgres]>=1.4.0",
+                "sqlmesh[postgres]>=0.140.0",
+                "dbt-postgres>=1.8.0",
+            ],
+        ),
+        ("motherduck", []),
+        (
+            "databricks",
+            [
+                "dlt[databricks]>=1.4.0",
+                "sqlmesh[databricks]>=0.140.0",
+                "sqlmesh[postgres]>=0.140.0",
+                "dbt-databricks>=1.8.0",
+            ],
+        ),
+    ],
+)
+def test_root_pyproject_aggregates_workspace_prod_dependency_group(
+    tmp_path: Path,
+    cli_runner: CliRunner,
+    prod_engine: str,
+    expected_root_prod: list[str],
+) -> None:
+    repo = tmp_path / f"ws_{prod_engine}"
+    assert (
+        cli_runner.invoke(
+            main,
+            [
+                "init",
+                "acme",
+                "--path",
+                str(repo),
+                "--prod-engine",
+                prod_engine,
+                "--transform-engine",
+                "both",
+            ],
+        ).exit_code
+        == 0
+    )
+    assert (
+        cli_runner.invoke(
+            main, ["product", "add", "billing/invoices", "--path", str(repo)]
+        ).exit_code
+        == 0
+    )
+    assert (
+        cli_runner.invoke(
+            main,
+            ["product", "add", "sales/orders", "--transform-engine", "dbt", "--path", str(repo)],
+        ).exit_code
+        == 0
+    )
+    # Add an unmanaged product whose prod deps must NOT leak into root [dependency-groups].prod
+    legacy_dir = _write_manifest(
+        repo,
+        "core",
+        "legacy",
+        {
+            "apiVersion": "dpf.dev/v1alpha1",
+            "kind": "DataProduct",
+            "managed": False,
+            "metadata": {"name": "legacy", "domain": "core", "owner": "@t", "tags": ["a"]},
+            "capabilities": {
+                "export": {
+                    "provider": "dlt",
+                    "targets": [
+                        {"name": "s3_out", "fromMart": "mart_legacy", "destination": "s3"}
+                    ],
+                }
+            },
+        },
+    )
+    assert legacy_dir.is_dir()
+    assert cli_runner.invoke(main, ["sync", "--path", str(repo)]).exit_code == 0
+
+    root_toml = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
+    assert root_toml["project"]["dependencies"] == []
+    assert root_toml["tool"]["uv"]["package"] is False
+    dep_groups = root_toml["dependency-groups"]
+    if expected_root_prod:
+        assert dep_groups["prod"] == expected_root_prod
+    else:
+        assert "prod" not in dep_groups
+
+    # Enabling sqlmeshStateBackend=postgres under motherduck adds sqlmesh[postgres] to root & member
+    if prod_engine == "motherduck":
+        plat_path = repo / "platform.yaml"
+        plat = yaml.safe_load(plat_path.read_text(encoding="utf-8"))
+        plat["defaults"]["sqlmeshStateBackend"] = "postgres"
+        plat_path.write_text(yaml.safe_dump(plat, sort_keys=False), encoding="utf-8")
+        assert cli_runner.invoke(main, ["sync", "--path", str(repo)]).exit_code == 0
+        md_root = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
+        assert md_root["dependency-groups"]["prod"] == ["sqlmesh[postgres]>=0.140.0"]

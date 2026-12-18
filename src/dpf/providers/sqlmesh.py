@@ -15,6 +15,20 @@ from dpf.models import MartContract, PlatformConfig
 from dpf.templates import render_template
 
 
+def sqlmesh_prod_dependencies(
+    prod_engine: str, *, state_backend: str = "auto"
+) -> list[str]:
+    """Return deduplicated SQLMesh prod optional dependencies for warehouse and state backend."""
+    deps: list[str] = []
+    if prod_engine != "motherduck":
+        deps.append(f"sqlmesh[{prod_engine}]>=0.140.0")
+    if state_backend == "postgres" or prod_engine == "databricks":
+        pg_dep = "sqlmesh[postgres]>=0.140.0"
+        if pg_dep not in deps:
+            deps.append(pg_dep)
+    return deps
+
+
 def _build_sqlmesh_audits(contract: MartContract) -> list[str]:
     audits: list[str] = []
     if len(contract.unique_key) == 1:
@@ -47,8 +61,9 @@ class SqlmeshTransformationProvider:
         for dep in ["sqlmesh>=0.140.0", "duckdb>=1.3.2,<2.0"]:
             if dep not in product_ir.dependencies:
                 product_ir.dependencies.append(dep)
-        if prod_engine != "motherduck":
-            prod_dep = f"sqlmesh[{prod_engine}]>=0.140.0"
+        for prod_dep in sqlmesh_prod_dependencies(
+            prod_engine, state_backend=platform.defaults.sqlmesh_state_backend
+        ):
             if prod_dep not in product_ir.prod_dependencies:
                 product_ir.prod_dependencies.append(prod_dep)
 
@@ -60,6 +75,8 @@ class SqlmeshTransformationProvider:
                     "sqlmesh/config.yaml.j2",
                     prod_engine=prod_engine,
                     prod_auth=platform.defaults.prod_auth,
+                    sqlmesh_state_backend=platform.defaults.sqlmesh_state_backend,
+                    sqlmesh_state_schema=platform.defaults.sqlmesh_state_schema,
                     dialect=transform.dialect,
                     attached_upstreams=attached_upstreams,
                 ),

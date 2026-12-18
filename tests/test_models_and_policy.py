@@ -323,3 +323,39 @@ def test_export_target_endpoint_env_invalid(bad_endpoint_env: str) -> None:
             destination="webhook",
             endpoint_env=bad_endpoint_env,
         )
+
+
+@pytest.mark.parametrize("backend", ["auto", "postgres", "engine"])
+def test_platform_defaults_sqlmesh_state_backend_and_schema_valid(backend: str) -> None:
+    defaults = PlatformDefaults(
+        sqlmesh_state_backend=backend,  # type: ignore[arg-type]
+        sqlmesh_state_schema=" custom_state_1 ",
+    )
+    assert defaults.sqlmesh_state_backend == backend
+    assert defaults.sqlmesh_state_schema == "custom_state_1"
+    assert PlatformDefaults().sqlmesh_state_backend == "auto"
+    assert PlatformDefaults().sqlmesh_state_schema is None
+
+
+@pytest.mark.parametrize(
+    "bad_schema",
+    ["", "   ", "123_state", "bad-schema", "bad.schema", "bad schema", "bad\nschema"],
+)
+def test_platform_defaults_sqlmesh_state_schema_invalid(bad_schema: str) -> None:
+    with pytest.raises(ValueError, match="defaults.sqlmeshStateSchema"):
+        PlatformDefaults(sqlmesh_state_schema=bad_schema)
+
+
+def test_platform_defaults_sqlmesh_state_backend_invalid_and_databricks_guard() -> None:
+    with pytest.raises(ValueError):
+        PlatformDefaults(sqlmesh_state_backend="sqlite")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="sqlmeshStateBackend='engine'.*databricks"):
+        PlatformDefaults(prod_engine="databricks", sqlmesh_state_backend="engine")
+    assert (
+        PlatformDefaults(prod_engine="databricks", sqlmesh_state_backend="auto").prod_engine
+        == "databricks"
+    )
+    assert (
+        PlatformDefaults(prod_engine="databricks", sqlmesh_state_backend="postgres").prod_engine
+        == "databricks"
+    )
