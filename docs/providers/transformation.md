@@ -33,7 +33,7 @@ When `policies.requireMartContracts: true` (the default), at least one mart must
 
     | Path | Ownership | Purpose |
     | :--- | :--- | :--- |
-    | `transform/config.yaml` | `[MANAGED]` | Local DuckDB gateway (with read-only `catalogs:` attachments for consumed upstreams) plus conditional `prod` gateway (`DPF_ENV=prod`, supporting `snowflake`, `bigquery`, `postgres`, `motherduck`, and `databricks` with `prodAuth`). |
+    | `transform/config.yaml` | `[MANAGED]` | Local DuckDB gateway (with read-only `catalogs:` attachments for consumed upstreams) plus conditional `prod` gateway (`DPF_ENV=prod`, supporting `snowflake`, `bigquery`, `postgres`, `motherduck`, and `databricks` with `prodAuth`, `state_connection`, and optional `state_schema`). |
     | `transform/external_models.yaml` | `[MANAGED]` | External table schemas wired from `exposed_datasets` (`schemas/raw.yaml`) and `consumed_marts`. |
     | `transform/models/staging/stg_<resource>.sql` | `[SCAFFOLD]` | Per-resource staging model selecting from `raw_<domain>_<name>.<resource>`. |
     | `transform/models/marts/<mart>.sql` | `[SCAFFOLD]` | Starter mart model with SQLMesh contract audits. |
@@ -63,3 +63,16 @@ When `policies.requireMartContracts: true` (the default), at least one mart must
 ## Local Cross-Product `ATTACH`
 
 When a product declares `consumes: ["<upstream_domain>/<upstream_name>.<mart>"]`, both `SqlmeshTransformationProvider` and `DbtTransformationProvider` wire read-only local DuckDB attachments (`collect_local_duckdb_attachments`) pointing to the upstream product's `local_data/warehouse.duckdb` (overridable via `DPF_UPSTREAM_<SCHEMA>_DUCKDB`). Run `dpf dev <domain>/<name> --with-upstream` to build upstream marts automatically before transforming downstream models.
+
+---
+
+## Production SQLMesh `state_connection` & Dialect Transpilation
+
+When `DPF_ENV=prod` is active, `transform/config.yaml` renders both `gateways.prod.connection` and `gateways.prod.state_connection` (leaving `DPF_ENV=local` DuckDB execution untouched):
+
+1. **`DPF_SQLMESH_STATE_URL`**: When set (unless `defaults.sqlmeshStateBackend: engine`), parses `postgresql://` / `postgres://`, `duckdb://`, or `md:` / `motherduck://` DSNs directly into `state_connection` (including `sslmode` query parameters).
+2. **`DPF_SQLMESH_STATE_HOST`**: When `DPF_SQLMESH_STATE_URL` is unset and `DPF_SQLMESH_STATE_HOST` is set, configures a Postgres `state_connection` using `DPF_SQLMESH_STATE_HOST`, `DPF_SQLMESH_STATE_PORT` (default `5432`), `DPF_SQLMESH_STATE_USER`, `DPF_SQLMESH_STATE_PASSWORD`, `DPF_SQLMESH_STATE_DATABASE` (default `sqlmesh_state`), and optional `DPF_SQLMESH_STATE_SSLMODE`.
+3. **Engine fallback**: When neither state env var is set, `sqlmeshStateBackend: auto` uses Postgres (`DPF_PG_*` defaults) when `prodEngine` is `databricks` (because Spark/Databricks is unsupported by SQLMesh as a state store) and otherwise reuses the configured `prodEngine` connection. Setting `sqlmeshStateBackend: postgres` always uses the Postgres fallback and includes `sqlmesh[postgres]>=0.140.0` in `prod` extras.
+4. **Custom `state_schema`**: Configure `defaults.sqlmeshStateSchema` in `platform.yaml` or override at runtime with `DPF_SQLMESH_STATE_SCHEMA`.
+
+Synthesized SQLMesh models set `model_defaults.dialect: <dialect>` (default `duckdb`) in `transform/config.yaml` so SQLMesh transpiles queries via SQLGlot when executing against differing `prodEngine` targets (`snowflake`, `bigquery`, `postgres`, `databricks`).

@@ -18,6 +18,7 @@ class CoreWorkspaceProvider:
         platform = workspace_ir.platform
 
         files: list[FileSpec] = []
+        root_prod_deps: list[str] = []
 
         for product in workspace_ir.products:
             if not product.manifest.managed:
@@ -32,6 +33,9 @@ class CoreWorkspaceProvider:
             ]
             custom_deps = [*product.custom_dependencies, *extra_custom]
             prod_deps = list(dict.fromkeys(product.prod_dependencies))
+            for dep in prod_deps:
+                if dep not in root_prod_deps:
+                    root_prod_deps.append(dep)
 
             files.append(
                 FileSpec(
@@ -58,6 +62,7 @@ class CoreWorkspaceProvider:
                         workspace_name=platform.metadata.name,
                         python_version=platform.defaults.python,
                         dpf_dependency=platform.defaults.dpf_dependency,
+                        prod_deps=root_prod_deps,
                     ),
                     ownership=FileOwnership.MANAGED,
                 )

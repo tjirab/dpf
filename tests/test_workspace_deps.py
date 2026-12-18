@@ -239,6 +239,65 @@ def test_real_uv_sync_isolates_per_product_venvs_offline(tmp_path: Path) -> None
     assert find_missing_packages(str(ord_py), ["pytest", "ruff"]) == ["pytest"]
 
 
+def test_real_uv_sync_root_prod_dependency_group_offline(tmp_path: Path) -> None:
+    runner = CliRunner()
+    repo = tmp_path / "monorepo"
+    assert (
+        runner.invoke(
+            main, ["init", "acme", "--path", str(repo), "--prod-engine", "snowflake"]
+        ).exit_code
+        == 0
+    )
+    assert (
+        runner.invoke(main, ["product", "add", "billing/invoices", "--path", str(repo)]).exit_code
+        == 0
+    )
+
+    root_toml = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
+    assert root_toml["dependency-groups"]["prod"] == [
+        "dlt[snowflake]>=1.4.0",
+        "sqlmesh[snowflake]>=0.140.0",
+    ]
+
+    # Substitute cached lightweight packages in root [dependency-groups].prod to verify `uv sync`
+    # installs `prod` only when `--group prod` is requested (offline, no network needed).
+    (repo / "pyproject.toml").write_text(
+        '[project]\nname = "acme"\nversion = "0.1.0"\n'
+        'requires-python = ">=3.12"\ndependencies = []\n\n'
+        "[dependency-groups]\n"
+        'dev = ["pytest>=8.0.0"]\n'
+        'prod = ["ruff>=0.8.0"]\n\n'
+        "[tool.uv]\npackage = false\n",
+        encoding="utf-8",
+    )
+
+    clean_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in {"VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT"}
+    }
+    proc_default = subprocess.run(
+        ["uv", "sync", "--offline"],
+        cwd=repo,
+        env=clean_env,
+        capture_output=True,
+        text=True,
+    )
+    assert proc_default.returncode == 0, proc_default.stdout + proc_default.stderr
+    root_py = repo / ".venv" / "bin" / "python"
+    assert find_missing_packages(str(root_py), ["pytest", "ruff"]) == ["ruff"]
+
+    proc_prod = subprocess.run(
+        ["uv", "sync", "--offline", "--group", "prod"],
+        cwd=repo,
+        env=clean_env,
+        capture_output=True,
+        text=True,
+    )
+    assert proc_prod.returncode == 0, proc_prod.stdout + proc_prod.stderr
+    assert find_missing_packages(str(root_py), ["pytest", "ruff"]) == []
+
+
 def test_required_packages_and_find_missing_packages(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

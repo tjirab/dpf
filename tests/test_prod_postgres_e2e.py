@@ -216,11 +216,15 @@ def test_live_postgres_prod_e2e(tmp_path: Path) -> None:
         fake_home.mkdir(parents=True, exist_ok=True)
 
         env = os.environ.copy()
+        state_url = (
+            f"postgresql://{pg['user']}:{pg['password']}@{pg['host']}:{pg['port']}/{pg['database']}"
+        )
         env.update(
             {
                 "HOME": str(fake_home),
                 "DPF_ENV": "prod",
                 "DPF_PROD_ENGINE": "postgres",
+                "DPF_SQLMESH_STATE_URL": state_url,
                 "DPF_PG_HOST": pg["host"],
                 "DPF_PG_PORT": pg["port"],
                 "DPF_PG_USER": pg["user"],
@@ -264,6 +268,18 @@ def test_live_postgres_prod_e2e(tmp_path: Path) -> None:
             env=env,
             cwd=repo,
         )
+
+        # Verify SQLMesh dialect transpilation from duckdb -> prod dialects via sqlglot
+        import sqlglot
+
+        for sql_path in (
+            product_dir / "transform" / "models" / "staging" / "stg_invoices.sql",
+            product_dir / "transform" / "models" / "marts" / "mart_invoices.sql",
+        ):
+            select_sql = "SELECT " + sql_path.read_text(encoding="utf-8").split("SELECT", 1)[1]
+            for target_dialect in ("snowflake", "bigquery", "postgres", "databricks"):
+                transpiled = sqlglot.transpile(select_sql, read="duckdb", write=target_dialect)
+                assert len(transpiled) == 1 and "sample_value" in transpiled[0]
 
         # Verify schema & row parity in Postgres before export
         import psycopg2

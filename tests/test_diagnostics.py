@@ -170,6 +170,8 @@ def test_cli_status_workspace_platform_and_errors(tmp_path: Path) -> None:
     assert ws_tbl.exit_code == 0, ws_tbl.output
     assert "dpf status — acme" in ws_tbl.output
     assert "dpf status — platform (acme)" in ws_tbl.output
+    assert "SQLMesh state backend" in ws_tbl.output
+    assert "SQLMesh state schema" in ws_tbl.output
     assert "allowed_export_destinations=filesystem,s3" in ws_tbl.output
     assert "2 total (1 managed, 1 ejected)" in ws_tbl.output
 
@@ -180,7 +182,10 @@ def test_cli_status_workspace_platform_and_errors(tmp_path: Path) -> None:
     assert ws_data["platform"] == "acme"
     assert ws_data["product_counts"] == {"total": 2, "managed": 1, "ejected": 1}
     assert "plugins" in ws_data
-    assert collect_workspace_info(repo)["workspace"]["name"] == "acme"
+    ws_info = collect_workspace_info(repo)
+    assert ws_info["workspace"]["name"] == "acme"
+    assert ws_info["workspace"]["defaults"]["sqlmesh_state_backend"] == "auto"
+    assert ws_info["workspace"]["defaults"]["sqlmesh_state_schema"] is None
 
     ws_txt = runner.invoke(main, ["status", "-o", "txt", "--path", str(repo)])
     assert ws_txt.exit_code == 0

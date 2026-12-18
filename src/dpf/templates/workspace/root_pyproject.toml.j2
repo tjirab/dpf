@@ -13,6 +13,13 @@ dev = [
     "pytest>=8.0.0",
     "ruff>=0.8.0",
 ]
+{% if prod_deps %}
+prod = [
+{% for dep in prod_deps %}
+    "{{ dep }}",
+{% endfor %}
+]
+{% endif %}
 
 [tool.uv]
 package = false

@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 ProdEngine = Literal["snowflake", "bigquery", "postgres", "motherduck", "databricks"]
 ProdAuth = Literal["auto", "password", "key_pair", "oidc"]
 SecretProvider = Literal["env", "aws_secrets_manager", "gcp_secret_manager", "vault"]
+SqlmeshStateBackend = Literal["auto", "postgres", "engine"]
 EnforcementMode = Literal["warn", "ratchet", "error"]
 _DPF_SPEC_RE = re.compile(r"^dpf(?:\s|$|[<>=!~@\[])", re.IGNORECASE)
 _VERSION_OP_RE = re.compile(r"^(?:>=|<=|==|!=|~=|===|>|<)")
@@ -64,8 +65,33 @@ class PlatformDefaults(_StrictModel):
     prod_environment: str = Field(default="prod", alias="prodEnvironment")
     prod_auth: ProdAuth = Field(default="auto", alias="prodAuth")
     secret_provider: SecretProvider = Field(default="env", alias="secretProvider")
+    sqlmesh_state_backend: SqlmeshStateBackend = Field(
+        default="auto", alias="sqlmeshStateBackend"
+    )
+    sqlmesh_state_schema: str | None = Field(default=None, alias="sqlmeshStateSchema")
     dpf_version: str | None = Field(default=None, alias="dpfVersion")
     products_dir: str = Field(default="products", alias="productsDir")
+
+    @field_validator("sqlmesh_state_schema")
+    @classmethod
+    def _validate_sqlmesh_state_schema(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not _ENV_VAR_NAME_RE.match(cleaned):
+            raise ValueError(
+                f"defaults.sqlmeshStateSchema '{value}' must match ^[A-Za-z_][A-Za-z0-9_]*$"
+            )
+        return cleaned
+
+    @model_validator(mode="after")
+    def _validate_sqlmesh_state_backend(self) -> PlatformDefaults:
+        if self.prod_engine == "databricks" and self.sqlmesh_state_backend == "engine":
+            raise ValueError(
+                "defaults.sqlmeshStateBackend='engine' is not supported with "
+                "prodEngine='databricks'; use 'auto' or 'postgres'"
+            )
+        return self
 
     @field_validator("prod_environment")
     @classmethod

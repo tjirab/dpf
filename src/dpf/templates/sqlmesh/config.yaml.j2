@@ -1,20 +1,4 @@
-gateways:
-  local:
-    connection:
-      type: duckdb
-{% if attached_upstreams %}
-      catalogs:
-        local: {{ "{{" }} env_var('DPF_LOCAL_DUCKDB_PATH', '../local_data/warehouse.duckdb') {{ "}}" }}
-{% for up in attached_upstreams %}
-        {{ up.alias }}: {{ "{{" }} env_var('{{ up.env_var }}', '{{ up.rel_path }}') {{ "}}" }}
-{% endfor %}
-{% else %}
-      database: {{ "{{" }} env_var('DPF_LOCAL_DUCKDB_PATH', '../local_data/warehouse.duckdb') {{ "}}" }}
-{% endif %}
-
-{{ "{%" }} if env_var('DPF_ENV', 'local') == 'prod' {{ "%}" }}
-  prod:
-    connection:
+{% macro _engine_connection(prod_engine, prod_auth) %}
 {% if prod_engine == "snowflake" %}
       type: snowflake
       account: {{ "{{" }} env_var('DPF_SNOWFLAKE_ACCOUNT', '') {{ "}}" }}
@@ -66,6 +50,9 @@ gateways:
       user: {{ "{{" }} env_var('DPF_PG_USER', '') {{ "}}" }}
       password: {{ "{{" }} env_var('DPF_PG_PASSWORD', '') {{ "}}" }}
       database: {{ "{{" }} env_var('DPF_PG_DATABASE', '') {{ "}}" }}
+{{ "{%" }} if env_var('DPF_PG_SSLMODE', '') {{ "%}" }}
+      sslmode: {{ "{{" }} env_var('DPF_PG_SSLMODE', '') {{ "}}" }}
+{{ "{%" }} endif {{ "%}" }}
 {% elif prod_engine == "motherduck" %}
       type: motherduck
       database: {{ "{{" }} env_var('DPF_MOTHERDUCK_DATABASE', 'md:analytics') {{ "}}" }}
@@ -90,6 +77,117 @@ gateways:
       oauth_client_secret: {{ "{{" }} env_var('DPF_DATABRICKS_CLIENT_SECRET', '') {{ "}}" }}
 {{ "{%" }} endif {{ "%}" }}
 {% endif %}
+{% endif -%}
+{% endmacro %}
+gateways:
+  local:
+    connection:
+      type: duckdb
+{% if attached_upstreams %}
+      catalogs:
+        local: {{ "{{" }} env_var('DPF_LOCAL_DUCKDB_PATH', '../local_data/warehouse.duckdb') {{ "}}" }}
+{% for up in attached_upstreams %}
+        {{ up.alias }}: {{ "{{" }} env_var('{{ up.env_var }}', '{{ up.rel_path }}') {{ "}}" }}
+{% endfor %}
+{% else %}
+      database: {{ "{{" }} env_var('DPF_LOCAL_DUCKDB_PATH', '../local_data/warehouse.duckdb') {{ "}}" }}
+{% endif %}
+
+{{ "{%" }} if env_var('DPF_ENV', 'local') == 'prod' {{ "%}" }}
+  prod:
+    connection:
+{{ _engine_connection(prod_engine, prod_auth) }}
+    state_connection:
+{% if sqlmesh_state_backend == "engine" %}
+{{ _engine_connection(prod_engine, prod_auth) }}
+{% else %}
+{{ "{%" }} set _state_url = (env_var('DPF_SQLMESH_STATE_URL', '') or '').strip() {{ "%}" }}
+{{ "{%" }} if _state_url {{ "%}" }}
+{{ "{%" }} if _state_url.startswith('duckdb://') {{ "%}" }}
+      type: duckdb
+{{ "{%" }} set _duckdb_db = _state_url.split('://', 1)[1] {{ "%}" }}
+{{ "{%" }} if _duckdb_db and _duckdb_db != ':memory:' {{ "%}" }}
+      database: {{ "{{" }} _duckdb_db | tojson {{ "}}" }}
+{{ "{%" }} endif {{ "%}" }}
+{{ "{%" }} elif _state_url.startswith(('md:', 'motherduck://')) {{ "%}" }}
+      type: motherduck
+      database: {{ "{{" }} (_state_url.split('://', 1)[1] if '://' in _state_url else _state_url) | tojson {{ "}}" }}
+      token: {{ "{{" }} env_var('DPF_MOTHERDUCK_TOKEN', '') | tojson {{ "}}" }}
+{{ "{%" }} else {{ "%}" }}
+{{ "{%" }} set _without_scheme = _state_url.split('://', 1)[1] if '://' in _state_url else _state_url {{ "%}" }}
+{{ "{%" }} set _base_and_query = _without_scheme.split('?', 1) {{ "%}" }}
+{{ "{%" }} set _authority_and_path = _base_and_query[0].split('/', 1) {{ "%}" }}
+{{ "{%" }} set _authority = _authority_and_path[0] {{ "%}" }}
+{{ "{%" }} set _state_db = _authority_and_path[1] if _authority_and_path | length > 1 else '' {{ "%}" }}
+{{ "{%" }} set _ns = namespace(user='', password='', hostport=_authority, host='', port='5432') {{ "%}" }}
+{{ "{%" }} if '@' in _authority {{ "%}" }}
+{{ "{%" }} set _auth_parts = _authority.rsplit('@', 1) {{ "%}" }}
+{{ "{%" }} set _user_parts = _auth_parts[0].split(':', 1) {{ "%}" }}
+{{ "{%" }} set _ns.user = _user_parts[0] {{ "%}" }}
+{{ "{%" }} set _ns.password = _user_parts[1] if _user_parts | length > 1 else '' {{ "%}" }}
+{{ "{%" }} set _ns.hostport = _auth_parts[1] {{ "%}" }}
+{{ "{%" }} endif {{ "%}" }}
+{{ "{%" }} if _ns.hostport.startswith('[') {{ "%}" }}
+{{ "{%" }} if ']:' in _ns.hostport {{ "%}" }}
+{{ "{%" }} set _hp_parts = _ns.hostport[1:].split(']:', 1) {{ "%}" }}
+{{ "{%" }} set _ns.host = _hp_parts[0] {{ "%}" }}
+{{ "{%" }} set _ns.port = _hp_parts[1] {{ "%}" }}
+{{ "{%" }} else {{ "%}" }}
+{{ "{%" }} set _ns.host = _ns.hostport.strip('[]') {{ "%}" }}
+{{ "{%" }} endif {{ "%}" }}
+{{ "{%" }} elif ':' in _ns.hostport {{ "%}" }}
+{{ "{%" }} set _hp_parts = _ns.hostport.rsplit(':', 1) {{ "%}" }}
+{{ "{%" }} set _ns.host = _hp_parts[0] {{ "%}" }}
+{{ "{%" }} set _ns.port = _hp_parts[1] {{ "%}" }}
+{{ "{%" }} else {{ "%}" }}
+{{ "{%" }} set _ns.host = _ns.hostport {{ "%}" }}
+{{ "{%" }} endif {{ "%}" }}
+      type: postgres
+      host: {{ "{{" }} _ns.host | tojson {{ "}}" }}
+      port: {{ "{{" }} _ns.port | int {{ "}}" }}
+      user: {{ "{{" }} _ns.user | tojson {{ "}}" }}
+      password: {{ "{{" }} _ns.password | tojson {{ "}}" }}
+      database: {{ "{{" }} _state_db | tojson {{ "}}" }}
+{{ "{%" }} if _base_and_query | length > 1 {{ "%}" }}
+{{ "{%" }} for _param in _base_and_query[1].split('&') {{ "%}" }}
+{{ "{%" }} if _param.startswith('sslmode=') {{ "%}" }}
+      sslmode: {{ "{{" }} _param.split('=', 1)[1] | tojson {{ "}}" }}
+{{ "{%" }} endif {{ "%}" }}
+{{ "{%" }} endfor {{ "%}" }}
+{{ "{%" }} endif {{ "%}" }}
+{{ "{%" }} endif {{ "%}" }}
+{{ "{%" }} elif env_var('DPF_SQLMESH_STATE_HOST', '') {{ "%}" }}
+      type: postgres
+      host: {{ "{{" }} env_var('DPF_SQLMESH_STATE_HOST', '') {{ "}}" }}
+      port: {{ "{{" }} env_var('DPF_SQLMESH_STATE_PORT', 5432) | int {{ "}}" }}
+      user: {{ "{{" }} env_var('DPF_SQLMESH_STATE_USER', '') {{ "}}" }}
+      password: {{ "{{" }} env_var('DPF_SQLMESH_STATE_PASSWORD', '') {{ "}}" }}
+      database: {{ "{{" }} env_var('DPF_SQLMESH_STATE_DATABASE', 'sqlmesh_state') {{ "}}" }}
+{{ "{%" }} if env_var('DPF_SQLMESH_STATE_SSLMODE', '') {{ "%}" }}
+      sslmode: {{ "{{" }} env_var('DPF_SQLMESH_STATE_SSLMODE', '') {{ "}}" }}
+{{ "{%" }} endif {{ "%}" }}
+{{ "{%" }} else {{ "%}" }}
+{% if sqlmesh_state_backend == "postgres" or prod_engine == "databricks" %}
+      type: postgres
+      host: {{ "{{" }} env_var('DPF_PG_HOST', 'localhost') {{ "}}" }}
+      port: {{ "{{" }} env_var('DPF_PG_PORT', 5432) | int {{ "}}" }}
+      user: {{ "{{" }} env_var('DPF_PG_USER', '') {{ "}}" }}
+      password: {{ "{{" }} env_var('DPF_PG_PASSWORD', '') {{ "}}" }}
+      database: {{ "{{" }} env_var('DPF_PG_DATABASE', 'sqlmesh_state') {{ "}}" }}
+{{ "{%" }} if env_var('DPF_SQLMESH_STATE_SSLMODE', '') or env_var('DPF_PG_SSLMODE', '') {{ "%}" }}
+      sslmode: {{ "{{" }} env_var('DPF_SQLMESH_STATE_SSLMODE', '') or env_var('DPF_PG_SSLMODE', '') {{ "}}" }}
+{{ "{%" }} endif {{ "%}" }}
+{% else %}
+{{ _engine_connection(prod_engine, prod_auth) }}
+{% endif %}
+{{ "{%" }} endif {{ "%}" }}
+{% endif %}
+{% if sqlmesh_state_schema %}
+    state_schema: {{ "{{" }} env_var('DPF_SQLMESH_STATE_SCHEMA', '{{ sqlmesh_state_schema }}') {{ "}}" }}
+{% else %}
+{{ "{%" }} if env_var('DPF_SQLMESH_STATE_SCHEMA', '') {{ "%}" }}
+    state_schema: {{ "{{" }} env_var('DPF_SQLMESH_STATE_SCHEMA', '') {{ "}}" }}
+{{ "{%" }} endif {{ "%}" }}
 {% endif %}
 {{ "{%" }} endif {{ "%}" }}
 

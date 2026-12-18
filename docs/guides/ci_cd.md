@@ -58,7 +58,7 @@ Configure these `vars` and `secrets` in the target GitHub Environment (`defaults
 | **Postgres** | `DPF_PG_HOST`, `DPF_PG_PORT` (default `5432`), `DPF_PG_DATABASE`, `DPF_PG_SSLMODE` (`oidc`, default `require`) | `DPF_PG_USER`, `DPF_PG_PASSWORD` |
 | **MotherDuck** | `DPF_MOTHERDUCK_DATABASE` (default `md:analytics`) | `DPF_MOTHERDUCK_TOKEN` (also exported as `MOTHERDUCK_TOKEN` for `dbt`) |
 | **Databricks** | `DPF_DATABRICKS_HOST`, `DPF_DATABRICKS_HTTP_PATH`, `DPF_DATABRICKS_CATALOG` (default `main`), `DPF_DATABRICKS_AUTH_TYPE` (default `databricks-oauth` for SQLMesh/export, `oauth` for dbt steps) | `DPF_DATABRICKS_TOKEN` (`password` / `auto`), `DPF_DATABRICKS_CLIENT_ID`, `DPF_DATABRICKS_CLIENT_SECRET` (`auto` / `oidc`) |
-| **SQLMesh state** | — | `DPF_SQLMESH_STATE_URL` |
+| **SQLMesh state** | `DPF_SQLMESH_STATE_SCHEMA` (optional, or `DPF_SQLMESH_STATE_HOST` / `PORT` / `DATABASE`) | `DPF_SQLMESH_STATE_URL` (or `DPF_SQLMESH_STATE_USER` / `PASSWORD`) |
 | **Secret provider** (`aws_secrets_manager` / `gcp_secret_manager` / `vault`) | `DPF_AWS_SECRET_ID`, `DPF_AWS_REGION`, `DPF_GCP_SECRET_NAME`, `VAULT_ADDR`, `DPF_VAULT_SECRET_PATH` | `VAULT_TOKEN` |
 | **Export targets** (`filesystem` / `s3` / `gcs` / `postgres` / `webhook` / `custom`) | `DPF_EXPORT_BUCKET_URL`, `DPF_GCS_PROJECT_ID`, `DPF_PG_HOST` / `PORT` / `DATABASE` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `DPF_GCS_CLIENT_EMAIL`, `DPF_GCS_PRIVATE_KEY`, `DPF_PG_USER` / `PASSWORD`, `<endpointEnv>` (default `DPF_EXPORT_WEBHOOK_URL`) |
 
@@ -77,4 +77,5 @@ uv run --no-sync --project products/billing/invoices python products/billing/inv
 ```
 
 - **Dagster**: Enable `policies.generateDagster: true` in `platform.yaml` to synthesize `orchestration/dagster_definitions.py` (`@asset` dependency graph from `consumes` and `ScheduleDefinition` entries from `capabilities.ingestion.schedule`). Run Dagster workers with `DPF_ENV=prod` and the environment variables above.
+- **Workspace-wide `prod` group**: When a runner or shared tooling environment needs all managed products' production drivers together, the root `pyproject.toml` aggregates deduplicated `dlt` and `sqlmesh` / `dbt` prod extras into `[dependency-groups].prod` (`uv sync --group prod`).
 - **Airflow / Kestra / Custom CI**: Invoke the `uv sync ... --extra prod` + `uv run --no-sync ...` commands above inside KubernetesPodOperator, BashOperator, or Kestra `io.kestra.plugin.scripts.shell.Commands` tasks, running `sqlmesh ... plan --no-prompts --auto-apply` during deployment steps and `sqlmesh ... run` (or `dbt build`) on scheduled DAG runs.

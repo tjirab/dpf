@@ -21,6 +21,8 @@ defaults:
   prodEnvironment: prod
   prodAuth: auto
   secretProvider: env
+  sqlmeshStateBackend: auto
+  sqlmeshStateSchema: null
   dpfVersion: null
   productsDir: products
 providers:
@@ -67,6 +69,8 @@ policies:
 | `defaults` | `prodEnvironment` | `str` | `"prod"` | GitHub Actions deployment `environment` targeted by synthesized `.github/workflows/product-<domain>-<name>.yml` workflows. |
 | `defaults` | `prodAuth` | `"auto" \| "password" \| "key_pair" \| "oidc"` | `"auto"` | Production warehouse authentication mode (enables key-pair/OIDC templates and runtime auth selection). |
 | `defaults` | `secretProvider` | `"env" \| "aws_secrets_manager" \| "gcp_secret_manager" \| "vault"` | `"env"` | Secret-provider hook backend hydrated before prod warehouse reads/writes (`DPF_SECRET_PROVIDER` / `DPF_SECRET_HOOK`). |
+| `defaults` | `sqlmeshStateBackend` | `"auto" \| "postgres" \| "engine"` | `"auto"` | Production SQLMesh `state_connection` fallback strategy (`auto`: external Postgres via `DPF_SQLMESH_STATE_URL` / `DPF_SQLMESH_STATE_HOST`, falling back to `postgres` on `databricks` or the warehouse connection on other engines; `postgres`: always use Postgres state fallback and include `sqlmesh[postgres]` in `prod` extras; `engine`: always use the warehouse connection, disallowed on `databricks`). |
+| `defaults` | `sqlmeshStateSchema` | `str \| null` | `null` | Optional SQLMesh `state_schema` name emitted on the `prod` gateway (overridable at runtime via `DPF_SQLMESH_STATE_SCHEMA`). |
 | `defaults` | `dpfVersion` | `str \| null` | `null` | Optional PEP 508 specifier, version, VCS/file URL, or path added to root `[dependency-groups].dev`. When `null`, CI installs `dpf` via `uv tool install`. |
 | `defaults` | `productsDir` | `str` | `"products"` | Relative directory root scanned for `data-product.yaml` manifests (use `"."` for brownfield repos where projects live at the repo root or custom subdirectories). |
 | `providers` | `<capability>.allowed` | `list[str]` (min 1) | builtin provider | Allow-listed provider names for `ingestion`, `transformation`, `export`, `bi`, and `api`. |

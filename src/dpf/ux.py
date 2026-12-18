@@ -280,6 +280,14 @@ def render_platform_details(console: Console, info: dict[str, Any]) -> None:
     ws_table.add_row("Production environment", info["defaults"].get("prod_environment", "prod"))
     ws_table.add_row("Production auth", info["defaults"].get("prod_auth", "auto"))
     ws_table.add_row("Secret provider", info["defaults"].get("secret_provider", "env"))
+    ws_table.add_row(
+        "SQLMesh state backend",
+        info["defaults"].get("sqlmesh_state_backend", "auto"),
+    )
+    ws_table.add_row(
+        "SQLMesh state schema",
+        info["defaults"].get("sqlmesh_state_schema") or "default",
+    )
     ws_table.add_row("Local engine", info["defaults"]["local_engine"])
     ws_table.add_row("Python default", info["defaults"]["python"])
     ws_table.add_row("Package manager", info["defaults"]["package_manager"])
