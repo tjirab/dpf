@@ -7,6 +7,7 @@ import yaml
 
 from dpf.models import (
     DataProduct,
+    ExportTarget,
     LoadedProduct,
     PlatformConfig,
     PlatformDefaults,
@@ -269,8 +270,56 @@ def test_platform_defaults_prod_environment_valid(raw_env: str, expected: str) -
         "prod\r",
         'prod"env',
         "prod'env",
+        "prod\\env",
+        "prod\tenv",
+        "prod\x00env",
+        "prod\x7fenv",
     ],
 )
 def test_platform_defaults_prod_environment_invalid(bad_env: str) -> None:
     with pytest.raises(ValueError, match="defaults.prodEnvironment"):
         PlatformDefaults(prod_environment=bad_env)
+
+
+@pytest.mark.parametrize(
+    ("raw_endpoint_env", "expected"),
+    [
+        (None, None),
+        ("DPF_EXPORT_WEBHOOK_URL", "DPF_EXPORT_WEBHOOK_URL"),
+        (" _HOOK_1 ", "_HOOK_1"),
+        ("LEDGER_HOOK_URL", "LEDGER_HOOK_URL"),
+    ],
+)
+def test_export_target_endpoint_env_valid(
+    raw_endpoint_env: str | None, expected: str | None
+) -> None:
+    target = ExportTarget(
+        name="hook",
+        from_mart="mart_invoices",
+        destination="webhook",
+        endpoint_env=raw_endpoint_env,
+    )
+    assert target.endpoint_env == expected
+
+
+@pytest.mark.parametrize(
+    "bad_endpoint_env",
+    [
+        "",
+        "   ",
+        "123_HOOK",
+        "FOO-BAR",
+        "FOO BAR",
+        "FOO.BAR",
+        "FOO\nBAR",
+        "FOO }}\n      run: pwn",
+    ],
+)
+def test_export_target_endpoint_env_invalid(bad_endpoint_env: str) -> None:
+    with pytest.raises(ValueError, match="Invalid endpointEnv"):
+        ExportTarget(
+            name="hook",
+            from_mart="mart_invoices",
+            destination="webhook",
+            endpoint_env=bad_endpoint_env,
+        )

@@ -214,9 +214,10 @@ def _populate_warehouse_workflow_env(
         if prod_auth == "password":
             env["DPF_DATABRICKS_TOKEN"] = "${{ secrets.DPF_DATABRICKS_TOKEN }}"
         else:
-            env["DPF_DATABRICKS_AUTH_TYPE"] = (
-                "${{ vars.DPF_DATABRICKS_AUTH_TYPE || 'databricks-oauth' }}"
-            )
+            if transformation_provider != "dbt" or has_export:
+                env["DPF_DATABRICKS_AUTH_TYPE"] = (
+                    "${{ vars.DPF_DATABRICKS_AUTH_TYPE || 'databricks-oauth' }}"
+                )
             env["DPF_DATABRICKS_CLIENT_ID"] = "${{ secrets.DPF_DATABRICKS_CLIENT_ID }}"
             env["DPF_DATABRICKS_CLIENT_SECRET"] = "${{ secrets.DPF_DATABRICKS_CLIENT_SECRET }}"
             if prod_auth != "oidc":
@@ -286,14 +287,18 @@ def _build_product_workflow_env(platform: PlatformConfig, product: ProductIR) ->
     }
 
     if has_ingestion or has_transformation or bool(export_targets):
+        warehouse_env: dict[str, str] = {}
         _populate_warehouse_workflow_env(
-            env,
+            warehouse_env,
             prod_engine=prod_engine,
             prod_auth=prod_auth,
             has_ingestion=has_ingestion,
             has_export=bool(export_targets),
             transformation_provider=transformation_provider,
         )
+        if secret_provider != "env":
+            warehouse_env = {k: v for k, v in warehouse_env.items() if "secrets." not in v}
+        env.update(warehouse_env)
         _populate_secret_provider_env(env, secret_provider)
 
     if has_transformation and transformation_provider != "dbt":
@@ -367,6 +372,8 @@ class GitHubActionsWorkspaceProvider:
             return files
 
         prod_environment = workspace_ir.platform.defaults.prod_environment
+        prod_engine = workspace_ir.platform.defaults.prod_engine
+        prod_auth = workspace_ir.platform.defaults.prod_auth
         for product in workspace_ir.products:
             dp = product.manifest
             if not dp.managed:
@@ -374,6 +381,18 @@ class GitHubActionsWorkspaceProvider:
             caps = dp.capabilities
             schedule = caps.ingestion.schedule if caps.ingestion else None
             workflow_name = f"product-{dp.metadata.domain}-{dp.metadata.name}.yml"
+            transformation_provider = (
+                caps.transformation.provider if caps.transformation else None
+            )
+            dbt_step_env: dict[str, str] = {}
+            if (
+                transformation_provider == "dbt"
+                and prod_engine == "databricks"
+                and prod_auth != "password"
+            ):
+                dbt_step_env["DPF_DATABRICKS_AUTH_TYPE"] = (
+                    "${{ vars.DPF_DATABRICKS_AUTH_TYPE || 'oauth' }}"
+                )
             files.append(
                 FileSpec(
                     relative_path=Path(".github/workflows") / workflow_name,
@@ -385,11 +404,10 @@ class GitHubActionsWorkspaceProvider:
                         prod_environment=prod_environment,
                         has_prod_deps=bool(product.prod_dependencies),
                         workflow_env=_build_product_workflow_env(workspace_ir.platform, product),
+                        dbt_step_env=dbt_step_env,
                         has_ingestion=caps.ingestion is not None,
                         has_transformation=caps.transformation is not None,
-                        transformation_provider=(
-                            caps.transformation.provider if caps.transformation else None
-                        ),
+                        transformation_provider=transformation_provider,
                         has_export=caps.export is not None,
                     ),
                     ownership=FileOwnership.MANAGED,

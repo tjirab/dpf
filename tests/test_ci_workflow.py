@@ -651,7 +651,23 @@ def test_product_workflow_motherduck_dbt_and_secret_providers() -> None:
         env = wf["jobs"]["run-product"]["env"]
         for key, val in expected.items():
             assert env[key] == val
+        assert (
+            env["DPF_MOTHERDUCK_DATABASE"]
+            == "${{ vars.DPF_MOTHERDUCK_DATABASE || 'md:analytics' }}"
+        )
+        assert "DPF_MOTHERDUCK_TOKEN" not in env
+        assert "DESTINATION__MOTHERDUCK__CREDENTIALS__TOKEN" not in env
         assert "--extra prod" in raw
+
+    _, sf_aws_wf = _render_product_workflow_doc(
+        prod_engine="snowflake",
+        secret_provider="aws_secrets_manager",
+    )
+    sf_aws_env = sf_aws_wf["jobs"]["run-product"]["env"]
+    assert sf_aws_env["DPF_SNOWFLAKE_ACCOUNT"] == "${{ vars.DPF_SNOWFLAKE_ACCOUNT }}"
+    assert sf_aws_env["DPF_SECRET_PROVIDER"] == "aws_secrets_manager"
+    assert "DPF_SNOWFLAKE_USER" not in sf_aws_env
+    assert "DPF_SNOWFLAKE_PASSWORD" not in sf_aws_env
 
 
 def test_product_workflow_export_destinations_and_bi_only() -> None:
@@ -753,3 +769,74 @@ def test_custom_prod_environment_status_and_dpf_check_no_drift(dpf_repo) -> None
     status_table = dpf_repo.run("status", "--platform")
     assert "Production environment" in status_table.output
     assert "production" in status_table.output
+
+
+@pytest.mark.parametrize(
+    "env_name",
+    [
+        "prod:us",
+        "prod#1",
+        "{name: prod}",
+        "true",
+    ],
+)
+def test_product_workflow_quotes_environment_safely(env_name: str) -> None:
+    _, wf = _render_product_workflow_doc(prod_environment=env_name)
+    rendered_env = wf["jobs"]["run-product"]["environment"]
+    assert isinstance(rendered_env, str)
+    assert rendered_env == env_name
+
+
+def test_product_workflow_databricks_dbt_auth_type_scoping() -> None:
+    # dbt-only Databricks workflow scopes DPF_DATABRICKS_AUTH_TYPE='oauth' on the dbt step
+    _, dbt_only_wf = _render_product_workflow_doc(
+        prod_engine="databricks",
+        prod_auth="auto",
+        transformation_provider="dbt",
+    )
+    dbt_only_job = dbt_only_wf["jobs"]["run-product"]
+    assert "DPF_DATABRICKS_AUTH_TYPE" not in dbt_only_job["env"]
+    dbt_step = next(
+        s
+        for s in dbt_only_job["steps"]
+        if s.get("name") == "Transform with dbt (billing/invoices)"
+    )
+    assert dbt_step["env"] == {
+        "DPF_DATABRICKS_AUTH_TYPE": "${{ vars.DPF_DATABRICKS_AUTH_TYPE || 'oauth' }}"
+    }
+
+    # Mixed dbt + export keeps job-level 'databricks-oauth' for export, while dbt overrides 'oauth'
+    _, dbt_export_wf = _render_product_workflow_doc(
+        prod_engine="databricks",
+        prod_auth="oidc",
+        transformation_provider="dbt",
+        export_targets=[{"name": "out", "fromMart": "mart_invoices", "destination": "s3"}],
+    )
+    dbt_export_job = dbt_export_wf["jobs"]["run-product"]
+    assert (
+        dbt_export_job["env"]["DPF_DATABRICKS_AUTH_TYPE"]
+        == "${{ vars.DPF_DATABRICKS_AUTH_TYPE || 'databricks-oauth' }}"
+    )
+    dbt_export_step = next(
+        s
+        for s in dbt_export_job["steps"]
+        if s.get("name") == "Transform with dbt (billing/invoices)"
+    )
+    assert dbt_export_step["env"] == {
+        "DPF_DATABRICKS_AUTH_TYPE": "${{ vars.DPF_DATABRICKS_AUTH_TYPE || 'oauth' }}"
+    }
+
+    # Password auth omits DPF_DATABRICKS_AUTH_TYPE from both job and dbt step
+    _, dbt_pw_wf = _render_product_workflow_doc(
+        prod_engine="databricks",
+        prod_auth="password",
+        transformation_provider="dbt",
+    )
+    dbt_pw_job = dbt_pw_wf["jobs"]["run-product"]
+    assert "DPF_DATABRICKS_AUTH_TYPE" not in dbt_pw_job["env"]
+    dbt_pw_step = next(
+        s
+        for s in dbt_pw_job["steps"]
+        if s.get("name") == "Transform with dbt (billing/invoices)"
+    )
+    assert "env" not in dbt_pw_step

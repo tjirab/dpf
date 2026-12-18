@@ -31,7 +31,7 @@ concurrency:
 jobs:
   run-product:
     runs-on: ubuntu-latest
-    environment: {{ prod_environment }}
+    environment: {{ prod_environment | tojson }}
     env:
 {% for key, value in workflow_env.items() %}
       {{ key }}: "{{ value }}"
@@ -53,6 +53,12 @@ jobs:
 {% if has_transformation %}
 {% if transformation_provider == "dbt" %}
       - name: Transform with dbt ({{ qualified_id }})
+{% if dbt_step_env %}
+        env:
+{% for key, value in dbt_step_env.items() %}
+          {{ key }}: "{{ value }}"
+{% endfor %}
+{% endif %}
         run: uv run --no-sync --project {{ product_path }} dbt build --project-dir {{ product_path }}/transform --profiles-dir {{ product_path }}/transform
 {% else %}
 {% if schedule %}
