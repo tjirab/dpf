@@ -19,6 +19,7 @@ _DPF_SPEC_RE = re.compile(r"^dpf(?:\s|$|[<>=!~@\[])", re.IGNORECASE)
 _VERSION_OP_RE = re.compile(r"^(?:>=|<=|==|!=|~=|===|>|<)")
 _CONSUME_REF_RE = re.compile(r"^([a-z][a-z0-9_]*)/([a-z][a-z0-9_]*)\.([a-z][a-z0-9_]*)$")
 _PRODUCTS_DIR_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_ENV_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def parse_consume_ref(ref: str) -> tuple[str, str]:
@@ -60,10 +61,23 @@ class PlatformDefaults(_StrictModel):
     package_manager: Literal["uv"] = Field(default="uv", alias="packageManager")
     local_engine: Literal["duckdb"] = Field(default="duckdb", alias="localEngine")
     prod_engine: ProdEngine = Field(default="snowflake", alias="prodEngine")
+    prod_environment: str = Field(default="prod", alias="prodEnvironment")
     prod_auth: ProdAuth = Field(default="auto", alias="prodAuth")
     secret_provider: SecretProvider = Field(default="env", alias="secretProvider")
     dpf_version: str | None = Field(default=None, alias="dpfVersion")
     products_dir: str = Field(default="products", alias="productsDir")
+
+    @field_validator("prod_environment")
+    @classmethod
+    def _validate_prod_environment(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned or any(
+            ch in ('"', "'", "\\") or ord(ch) < 32 or ord(ch) == 127 for ch in value
+        ):
+            raise ValueError(
+                "defaults.prodEnvironment must be a non-empty single-line environment name"
+            )
+        return cleaned
 
     @field_validator("products_dir")
     @classmethod
@@ -312,6 +326,18 @@ class ExportTarget(_StrictModel):
     ] = "filesystem"
     format: Literal["parquet", "jsonl", "table"] = "parquet"
     endpoint_env: str | None = Field(default=None, alias="endpointEnv")
+
+    @field_validator("endpoint_env")
+    @classmethod
+    def _validate_endpoint_env(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not _ENV_VAR_NAME_RE.match(cleaned):
+            raise ValueError(
+                f"Invalid endpointEnv '{value}': must match ^[A-Za-z_][A-Za-z0-9_]*$"
+            )
+        return cleaned
 
 
 class ExportCapability(_StrictModel):

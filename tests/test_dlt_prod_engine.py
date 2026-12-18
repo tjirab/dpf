@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import os
 import sys
 import tomllib
 import types
@@ -1084,23 +1085,35 @@ def test_export_streaming_databricks_snowflake_auth_and_secret_hooks(
 
     # 3. Secret providers: custom DPF_SECRET_HOOK, AWS Secrets Manager, GCP Secret Manager, Vault
     hook_mod = types.ModuleType("custom_secret_hook")
-    hook_mod.fetch_secrets = lambda *, engine, product: {"DPF_HOOK_LOADED": f"{engine}:{product}"}  # type: ignore[attr-defined]
+    hook_mod.fetch_secrets = lambda *, engine, product: {  # type: ignore[attr-defined]
+        "DPF_HOOK_LOADED": f"{engine}:{product}",
+        "DPF_HOOK_EXPLICIT": "from_hook",
+    }
     monkeypatch.setitem(sys.modules, "custom_secret_hook", hook_mod)
     monkeypatch.setenv("DPF_SECRET_HOOK", "custom_secret_hook:fetch_secrets")
+    monkeypatch.setenv("DPF_HOOK_LOADED", "")
+    monkeypatch.setenv("DPF_HOOK_EXPLICIT", "keep_me")
     assert ns["_load_secret_provider"]("databricks") == {
-        "DPF_HOOK_LOADED": "databricks:billing/invoices"
+        "DPF_HOOK_LOADED": "databricks:billing/invoices",
+        "DPF_HOOK_EXPLICIT": "from_hook",
     }
+    assert os.environ["DPF_HOOK_LOADED"] == "databricks:billing/invoices"
+    assert os.environ["DPF_HOOK_EXPLICIT"] == "keep_me"
     monkeypatch.setenv("DPF_SECRET_HOOK", "bad_format")
     with pytest.raises(ValueError, match="Invalid DPF_SECRET_HOOK"):
         ns["_load_secret_provider"]("databricks")
     monkeypatch.delenv("DPF_SECRET_HOOK", raising=False)
 
-    # AWS Secrets Manager
+    # AWS Secrets Manager (also hydrates pre-existing empty env vars like GitHub secrets.*)
     fake_boto3 = types.ModuleType("boto3")
 
     class _FakeAwsClient:
         def get_secret_value(self, *, SecretId: str) -> dict[str, str]:
-            return {"SecretString": '{"DPF_AWS_HYDRATED": "yes"}'}
+            return {
+                "SecretString": (
+                    '{"DPF_AWS_HYDRATED": "yes", "DPF_AWS_EXPLICIT": "from_aws"}'
+                )
+            }
 
     fake_boto3.client = lambda svc, region_name=None: _FakeAwsClient()  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "boto3", fake_boto3)
@@ -1109,7 +1122,14 @@ def test_export_streaming_databricks_snowflake_auth_and_secret_hooks(
     with pytest.raises(RuntimeError, match="DPF_AWS_SECRET_ID"):
         ns["_load_secret_provider"]("databricks")
     monkeypatch.setenv("DPF_AWS_SECRET_ID", "dpf/prod/db")
-    assert ns["_load_secret_provider"]("databricks") == {"DPF_AWS_HYDRATED": "yes"}
+    monkeypatch.setenv("DPF_AWS_HYDRATED", "")
+    monkeypatch.setenv("DPF_AWS_EXPLICIT", "keep_aws")
+    assert ns["_load_secret_provider"]("databricks") == {
+        "DPF_AWS_HYDRATED": "yes",
+        "DPF_AWS_EXPLICIT": "from_aws",
+    }
+    assert os.environ["DPF_AWS_HYDRATED"] == "yes"
+    assert os.environ["DPF_AWS_EXPLICIT"] == "keep_aws"
 
     # GCP Secret Manager
     fake_google = types.ModuleType("google")

@@ -277,6 +277,7 @@ def render_platform_details(console: Console, info: dict[str, Any]) -> None:
     )
     ws_table.add_row("API version", info["api_version"])
     ws_table.add_row("Production engine", info["defaults"]["prod_engine"])
+    ws_table.add_row("Production environment", info["defaults"].get("prod_environment", "prod"))
     ws_table.add_row("Production auth", info["defaults"].get("prod_auth", "auto"))
     ws_table.add_row("Secret provider", info["defaults"].get("secret_provider", "env"))
     ws_table.add_row("Local engine", info["defaults"]["local_engine"])

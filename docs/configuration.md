@@ -18,6 +18,7 @@ defaults:
   packageManager: uv
   localEngine: duckdb
   prodEngine: snowflake
+  prodEnvironment: prod
   prodAuth: auto
   secretProvider: env
   dpfVersion: null
@@ -63,6 +64,7 @@ policies:
 | `defaults` | `packageManager` | `"uv"` | `"uv"` | Workspace package manager. |
 | `defaults` | `localEngine` | `"duckdb"` | `"duckdb"` | Local development warehouse engine. |
 | `defaults` | `prodEngine` | `"snowflake" \| "bigquery" \| "postgres" \| "motherduck" \| "databricks"` | `"snowflake"` | Production warehouse target compiled into `ingest`, `transform`, `export`, `bi`, and `api` templates. |
+| `defaults` | `prodEnvironment` | `str` | `"prod"` | GitHub Actions deployment `environment` targeted by synthesized `.github/workflows/product-<domain>-<name>.yml` workflows. |
 | `defaults` | `prodAuth` | `"auto" \| "password" \| "key_pair" \| "oidc"` | `"auto"` | Production warehouse authentication mode (enables key-pair/OIDC templates and runtime auth selection). |
 | `defaults` | `secretProvider` | `"env" \| "aws_secrets_manager" \| "gcp_secret_manager" \| "vault"` | `"env"` | Secret-provider hook backend hydrated before prod warehouse reads/writes (`DPF_SECRET_PROVIDER` / `DPF_SECRET_HOOK`). |
 | `defaults` | `dpfVersion` | `str \| null` | `null` | Optional PEP 508 specifier, version, VCS/file URL, or path added to root `[dependency-groups].dev`. When `null`, CI installs `dpf` via `uv tool install`. |
