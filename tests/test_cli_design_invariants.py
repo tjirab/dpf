@@ -264,3 +264,31 @@ def test_json_envelopes_doctor_shape_and_error_contracts(
         assert txt_err.exit_code != 0
         assert txt_err.output.startswith("ERROR\t")
         assert "Traceback" not in txt_err.output
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("add", "sales/orders"),
+        ("update", "billing/invoices", "--owner", "@billing/owners"),
+        ("remove", "billing/invoices", "--yes"),
+        ("adopt", "legacy", "--owner", "@billing/owners"),
+    ],
+)
+def test_product_corrupt_baseline(dpf_repo: DpfCli, args: tuple[str, ...]) -> None:
+    dpf_repo.add()
+    legacy = dpf_repo.repo / "legacy"
+    legacy.mkdir()
+    (legacy / "config.yaml").write_text("model_defaults:\n  dialect: duckdb\n", encoding="utf-8")
+    (dpf_repo.repo / ".dpf-baseline.json").write_text("{", encoding="utf-8")
+
+    payload = dpf_repo.run_json("product", *args, expect=1)
+
+    assert payload["ok"] is False
+    assert "baseline" in str(payload)
+
+
+def test_doctor_corrupt_baseline(dpf_repo: DpfCli) -> None:
+    (dpf_repo.repo / ".dpf-baseline.json").write_text("{", encoding="utf-8")
+    report = dpf_repo.run_json("doctor", expect=None)
+    assert "update-baseline" in str(report)

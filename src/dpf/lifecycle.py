@@ -372,9 +372,12 @@ def _validate_and_commit(
         else p
         for p in products
     ]
-    violations = blocking_violations(
-        validate_workspace(platform, candidate_products, root=root)
-    )
+    try:
+        violations = blocking_violations(
+            validate_workspace(platform, candidate_products, root=root)
+        )
+    except ValueError as exc:
+        raise LifecycleError(str(exc), exit_code=EXIT_RUNTIME_ERROR) from exc
     if violations:
         raise LifecycleError(
             "Policy validation failed",
@@ -1115,7 +1118,10 @@ def remove_product(
         root, product_id, require_managed=False
     )
     remaining = [p for p in products if p.manifest.qualified_id != product_id]
-    violations = blocking_violations(validate_workspace(platform, remaining, root=root))
+    try:
+        violations = blocking_violations(validate_workspace(platform, remaining, root=root))
+    except ValueError as exc:
+        raise LifecycleError(str(exc), exit_code=EXIT_RUNTIME_ERROR) from exc
     if violations:
         raise LifecycleError(
             f"Cannot remove '{product_id}' because downstream products depend on it",

@@ -593,16 +593,21 @@ def collect_doctor_report(
             )
         )
 
+    check_name = "manifests"
+    hint = "Fix invalid data-product.yaml manifest(s)."
     try:
         products = discover_products(root)
+        check_name = "policies"
+        hint = "Repair .dpf-baseline.json or regenerate it with dpf check --update-baseline."
+        violations = validate_workspace(platform, products, root=root)
     except (ValueError, yaml.YAMLError) as exc:
         checks.append(
             DiagnosticCheck(
                 category="workspace",
-                name="manifests",
+                name=check_name,
                 status="fail",
                 detail=str(exc),
-                hint="Fix invalid data-product.yaml manifest(s).",
+                hint=hint,
             )
         )
         return DoctorReport(
@@ -629,7 +634,6 @@ def collect_doctor_report(
             )
         )
 
-    violations = validate_workspace(platform, products, root=root)
     wir, specs = resolve_workspace(platform, products, root=root)
     drift_issues = check_managed_drift(root, specs)
     orphans = find_orphaned_managed_files(root, specs, unmanaged_paths=wir.unmanaged_files)
