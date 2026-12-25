@@ -75,10 +75,12 @@ Instead of wrapping data tools in a leaky runtime abstraction, `dpf` uses a **Pr
 
 ## Documentation Map
 
+- [Product Vision & Roadmap](product.md) — Target audience, core pillars, explicit non-goals, capabilities matrix, and sequenced roadmap to `v1.0`.
 - [Quickstart](quickstart.md) — End-to-end walkthrough from installation to ejecting a standalone product.
 - [Workflows & Ownership](workflows.md) — `[MANAGED]` vs `[SCAFFOLD]` ownership matrix, capability glue flow, and Platform vs Domain workflows.
 - [Capabilities & Providers](providers/ingestion.md) — Detailed reference for `dlt` ingestion/export, `SQLMesh`, `dbt-core`, `Streamlit`, `FastAPI`, and Pass 2 workspace providers.
 - [CLI Reference](cli.md) — All streamlined `dpf` commands, `dpf product` subcommands, output modes (`table`, `json`, `txt`), and exit codes.
 - [Manifest Configuration](configuration.md) — Complete field reference for `platform.yaml` and `data-product.yaml`.
-- [Architecture](architecture.md) — Two-pass compiler architecture, module map, drift detection, and CI integration.
+- [Architecture](architecture.md) — Two-pass compiler architecture, module map, drift detection, CI integration, and modularity direction.
+- [Security Policy](https://github.com/tjirab/dpf/blob/main/SECURITY.md) — Threat model, security baseline, mandatory invariants, and hardening backlog.
 - [API Reference](api/models.md) — Auto-generated reference for `dpf.models`, `dpf.ir`, `dpf.engine`, `dpf.plugins`, `dpf.policy`, and `dpf.synthesizer`.

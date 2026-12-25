@@ -12,7 +12,7 @@ Rather than wrapping underlying tools in a custom runtime abstraction, `dpf` fol
   - **Platform engineering** owns `platform.yaml` (target production engine, approved providers, governance policies, CI enforcement).
   - **Domain teams** own `products/<domain>/<name>/data-product.yaml`, custom ingestion extractors, SQL transformations, BI apps, and unit tests.
 
-> For step-by-step **Platform Engineer** and **Domain Engineer** workflows, the complete `[MANAGED]` vs `[SCAFFOLD]` ownership matrix, and a capability-by-capability glue walkthrough, see [workflows.md](workflows.md).
+> For product vision, non-goals, and the sequenced roadmap, see [product.md](product.md). For the threat model, security invariants, and hardening backlog, see [SECURITY.md](https://github.com/tjirab/dpf/blob/main/SECURITY.md). For step-by-step **Platform Engineer** and **Domain Engineer** workflows, the complete `[MANAGED]` vs `[SCAFFOLD]` ownership matrix, and a capability-by-capability glue walkthrough, see [workflows.md](workflows.md).
 
 ---
 
@@ -76,10 +76,13 @@ flowchart TB
 | `src/dpf/providers/bi.py` | `StreamlitBiProvider` (Pass 1). |
 | `src/dpf/providers/api.py` | `FastApiProvider` (Pass 1). |
 | `src/dpf/providers/workspace.py` | `CoreWorkspaceProvider`, `GitHubActionsWorkspaceProvider`, and `CodeownersWorkspaceProvider` (Pass 2). |
-| `src/dpf/providers/extensions.py` | `DagsterWorkspaceProvider` and `CatalogWorkspaceProvider` (Pass 2). |
-| `src/dpf/explorer.py` | Deterministic interactive catalog builder, `dpf lineage` graph queries, and `dpf explore` HTML/HTTP server. |
-| `src/dpf/templates/` | Jinja2 templates rendered with `StrictUndefined` via `render_template`. |
+| `src/dpf/providers/extensions.py` | `DagsterWorkspaceProvider`, `CatalogWorkspaceProvider`, `TffWorkspaceProvider`, and `ContractExporterWorkspaceProvider` (Pass 2). |
+| `src/dpf/explorer.py` | Deterministic interactive catalog builder, `dpf lineage` graph queries, and `dpf explore` HTML/HTTP server (`127.0.0.1`). |
+| `src/dpf/templates/` | Jinja2 templates rendered with `StrictUndefined` via `render_template`, including shared runtime partials (`_partials/marts_runtime.py.j2`, `_partials/secret_hooks.py.j2`). |
 | `src/dpf/synthesizer.py` | Idempotent sync planner, SHA-256 managed header rendering, drift verification, orphan detection, and `--prune` deletion. |
+| `src/dpf/lifecycle.py` | Product and workspace lifecycle mutation helpers (`add`, `update`, `remove`, capability/mart/source/consume/export-target operations). |
+| `src/dpf/adopt.py` | In-place brownfield inspection and `managed: false` `data-product.yaml` scaffolding (`dpf product adopt`). |
+| `src/dpf/upgrade.py` | Self-upgrade helper installing or updating the local `dpf` CLI via `uv tool install` (`dpf upgrade`). |
 | `src/dpf/runner.py` | Local DuckDB dev pipeline (`dpf dev`), schema introspection (`capture_raw_schemas`), toolchain checks (`collect_doctor_checks`), and `eject_product`. |
 | `src/dpf/diagnostics.py` | Workspace/product status inspection (`dpf status`) and categorized environment/workspace/product diagnostics (`dpf doctor`). |
 | `src/dpf/affected.py` | Git-diff impact analysis (`compute_affected_products`) for PR CI matrices. |
@@ -98,20 +101,28 @@ Located at the monorepo root, `platform.yaml` defines platform-wide defaults, pr
 
 - **`metadata.name`**: Workspace package name.
 - **`defaults`**:
-  - `python` (default `"3.12"`), `packageManager` (`"uv"`), `localEngine` (`"duckdb"`).
-  - `prodEngine`: `"snowflake" | "bigquery" | "postgres" | "motherduck"`.
+  - `python` (default `"3.12"`), `packageManager` (`"uv"`), `localEngine` (`"duckdb"`), `productsDir` (default `"products"`).
+  - `prodEngine`: `"snowflake" | "bigquery" | "postgres" | "motherduck" | "databricks"`.
+  - `prodEnvironment`: GitHub Actions deployment environment name for production workflows (default `"prod"`).
+  - `prodAuth`: `"auto" | "password" | "key_pair" | "oidc"`.
+  - `secretProvider`: `"env" | "aws_secrets_manager" | "gcp_secret_manager" | "vault"` (overridable at runtime via `DPF_SECRET_PROVIDER` or `DPF_SECRET_HOOK`).
+  - `sqlmeshStateBackend`: `"auto" | "postgres" | "engine"` (`"engine"` is unsupported with `databricks`), plus optional `sqlmeshStateSchema`.
   - `dpfVersion`: Optional PEP 508 specifier, version, VCS/file URL, or local path included in root `[dependency-groups].dev` (defaults to `null`, omitting `dpf` from dev deps and installing the CLI in CI via `uv tool install`).
 - **`providers`**: `allowed` list and `default` provider name for `ingestion`, `transformation`, `export`, `bi`, and `api`.
 - **`policies`**:
-  - `requireOwner`, `requireDomainTag`, `enforceManagedCheckInCI`, `requireMartContracts`, `generateCodeowners`, `generateDagster`, `generateCatalog`, `fitnessFunctions` (`enabled`, optional `failUnder`), `requireMergePrimaryKey`, `allowCustomIngestion`, `maxConsumesDepth`, `enforceConsumerSeparation`, and optional `allowedExportDestinations`.
+  - `requireOwner`, `requireDomainTag`, `enforceManagedCheckInCI`, `requireMartContracts`, `manageRootPyproject`, `manageGitignore`, `generateCiWorkflow`, `generateProductWorkflows`, `generateCodeowners`, `generateDagster`, `generateCatalog`, `generateContracts`, `fitnessFunctions` (`enabled`, optional `failUnder`), `requireMergePrimaryKey`, `allowCustomIngestion`, `maxConsumesDepth`, `enforceConsumerSeparation`, optional `allowedExportDestinations`, and `enforcement` (per-rule `"warn" | "ratchet" | "error"` map).
+- **`waivers`** (optional `list[PolicyWaiver]`): Platform-wide time-boxed policy exceptions (`rule`, `reason`, ISO `expires` date, optional `scope`).
 
 ### `products/<domain>/<name>/data-product.yaml` (`DataProduct`)
 
 Discovered automatically by `discover_products(root)` via `products/*/*/data-product.yaml`. Both `metadata.domain` and `metadata.name` must match `^[a-z][a-z0-9_]*$` and match the directory path `products/<domain>/<name>`.
 
-- **`managed`** (bool, default `true`): Controls whether Pass 1 synthesizes managed files for the product and whether `dpf check` tracks its files.
+- **`managed`** (bool, default `true`): Controls whether Pass 1 synthesizes managed files for the product and whether `dpf check` tracks its files. Existing dbt or SQLMesh projects adopted via `dpf product adopt` start with `managed: false`.
+- **`unmanagedFiles`** (optional `list[str]`): Product-relative paths opted out of managed synthesis and drift checks (populated via `dpf product eject --file <relpath>`).
 - **`metadata`**: `name`, `domain`, `owner`, `tags`.
 - **`consumes`** (optional `list[str]`): Cross-product mart references in `<domain>/<name>.<mart>` format.
+- **`dependencies`** (optional `list[str]`): Additional PEP 508 Python dependencies merged into the product's isolated `pyproject.toml`.
+- **`waivers`** (optional `list[PolicyWaiver]`): Product-scoped time-boxed policy exceptions (must omit `scope` or match `<domain>/<name>`).
 - **`capabilities`** (at least one required):
   - `ingestion`: `provider` (`"dlt"`), either `source` or `sources` list (each with `type: "verified" | "custom"`, `name`, `resources`, `writeDisposition: "merge" | "append" | "replace"`, `primaryKey`), optional `schedule` cron string.
   - `transformation`: `provider` (`"sqlmesh" | "dbt"`), `dialect`, `marts` (each with `name` and `contract: { uniqueKey, notNull }`).
@@ -137,6 +148,10 @@ Discovered automatically by `discover_products(root)` via `products/*/*/data-pro
 │   ├── catalog.yaml                           # [MANAGED] Optional static catalog metadata
 │   ├── CATALOG.md                             # [MANAGED] Optional catalog + Mermaid lineage
 │   └── index.html                             # [MANAGED] Optional interactive SVG lineage & contract explorer
+├── contracts/                                 # [MANAGED] Optional BI-neutral contracts (generateContracts: true)
+│   ├── contracts.yaml
+│   ├── openapi.json
+│   └── schemas/<schema>.<mart>.schema.json
 └── products/
     └── <domain>/<name>/
         ├── data-product.yaml                  # Domain-owned spec
@@ -199,7 +214,7 @@ flowchart LR
         Core["CoreWorkspaceProvider<br/>root pyproject.toml,<br/>product pyproject.toml, .gitignore"]
         GHA["GitHubActionsWorkspaceProvider<br/>dpf-check.yml +<br/>product-&lt;domain&gt;-&lt;name&gt;.yml"]
         Owners["CodeownersWorkspaceProvider<br/>.github/CODEOWNERS"]
-        Ext["Dagster & Catalog Providers<br/>dagster_definitions.py + catalog/*"]
+        Ext["Dagster, Catalog, TFF &amp;<br/>Contracts Providers<br/>dagster, catalog, tff, contracts"]
     end
 
     Manifests["LoadedProduct[] + raw_schemas"] --> Pass1
@@ -233,12 +248,15 @@ Products are first topologically ordered by `consumes` (`_order_products_by_cons
 
 `WorkspaceIR(platform, products)` aggregates all `ProductIR`s and passes them to each `WorkspaceCapabilityProvider`:
 
-- **`CoreWorkspaceProvider`**: Emits a lightweight root `pyproject.toml` (dev/tooling dependencies including optional `dpfVersion`, `pytest`, and `ruff`), emits an isolated `pyproject.toml` (`dpf-<domain>-<name>`) for each managed product (with its provider + custom `dependencies` and `[project.optional-dependencies] prod` tailored to `prod_engine`), and emits `.gitignore`.
+- **`CoreWorkspaceProvider`**: Emits a lightweight root `pyproject.toml` (dev/tooling dependencies including optional `dpfVersion`, `pytest`, `ruff`, plus workspace `prod` dependency group), emits an isolated `pyproject.toml` (`dpf-<domain>-<name>`) for each managed product (with its provider + custom `dependencies` and `[project.optional-dependencies] prod` tailored to `prod_engine` and `secret_provider`), and emits `.gitignore`.
 - **`GitHubActionsWorkspaceProvider`**: Emits `.github/workflows/dpf-check.yml` and one `.github/workflows/product-<domain>-<name>.yml` per managed product.
 - **`CodeownersWorkspaceProvider`**: Emits `.github/CODEOWNERS` mapping `/products/<domain>/<name>/` to `metadata.owner` when `policies.generateCodeowners` is enabled.
 - **`DagsterWorkspaceProvider`**: Emits `orchestration/dagster_definitions.py` with `@asset` dependencies wired from `consumes` and schedules from `ingestion.schedule` when `policies.generateDagster` is enabled.
 - **`CatalogWorkspaceProvider`**: Emits `catalog/catalog.yaml`, `catalog/CATALOG.md` (with a Mermaid lineage graph), and `catalog/index.html` (deterministic self-contained interactive SVG explorer) when `policies.generateCatalog` is enabled.
 - **`TffWorkspaceProvider`**: Emits managed `transform/fitness_functions.yaml` per managed transformation product (`sqlmesh`, `dbt`, `dataform`) and wires `tjirab/tff@v1` checks into `.github/workflows/dpf-check.yml` when `policies.fitnessFunctions.enabled` is true.
+- **`ContractExporterWorkspaceProvider`**: Emits BI-neutral YAML mart contracts, JSON Schemas, and an OpenAPI document under `contracts/` when `policies.generateContracts` is enabled.
+
+> **Shared production runtime partials**: Ingestion, export, BI, and API templates reuse `_partials/secret_hooks.py.j2` (hydrating credentials from `env`, `aws_secrets_manager`, `gcp_secret_manager`, `vault`, or `DPF_SECRET_HOOK`) and `_partials/marts_runtime.py.j2` (connecting to local DuckDB or the configured `prodEngine`). SQLMesh production configs support `state_connection` backed by `postgres` or the engine itself via `defaults.sqlmeshStateBackend`.
 
 ---
 
@@ -253,14 +271,16 @@ Products are first topologically ordered by `consumes` (`_order_products_by_cons
 | `dpf.providers.export` | Pass 1 | `ProductCapabilityProvider` | `dlt` (`DltExportProvider`) |
 | `dpf.providers.bi` | Pass 1 | `ProductCapabilityProvider` | `streamlit` (`StreamlitBiProvider`) |
 | `dpf.providers.api` | Pass 1 | `ProductCapabilityProvider` | `fastapi` (`FastApiProvider`) |
-| `dpf.workspace.providers` | Pass 2 | `WorkspaceCapabilityProvider` | `core_workspace`, `github_actions`, `codeowners`, `dagster`, `catalog`, `tff` |
+| `dpf.workspace.providers` | Pass 2 | `WorkspaceCapabilityProvider` | `core_workspace`, `github_actions`, `codeowners`, `dagster`, `catalog`, `tff`, `contracts` |
 | `dpf.policies` | Validation | `PolicyRule` | `capability_fitness`, `mesh_fitness` |
 
 Providers are indexed by `provider.name` within each group:
 - Registering an entry point with a **new `name`** adds an additional capability or horizontal workspace provider (which can then be allow-listed in `platform.yaml` for Pass 1, or automatically executed in Pass 2).
-- Registering an entry point with an **existing `name`** (such as `"dlt"` or `"core_workspace"`) overrides the built-in implementation.
+- Registering an entry point with an **existing `name`** (such as `"dlt"` or `"core_workspace"`) deterministically overrides the built-in implementation.
 
 Registered providers and their source (`builtin` vs. `entry_point:<dist>`) can be inspected with `dpf plugins`.
+
+> **Frozen built-in provider boundary**: Core built-in providers are frozen at the set listed above (`dlt`, `sqlmesh`, `dbt`, `streamlit`, `fastapi`, 5 `prodEngine` targets, and 7 horizontal workspace providers). New warehouses, orchestrators, catalogs, BI tools, and CI systems belong in external `entry_points` plugins rather than built-in core.
 
 ---
 
@@ -309,6 +329,7 @@ Before synthesis or drift checking, `validate_workspace()` (`src/dpf/policy.py`)
 - **Export, BI & API wiring:** Verifies every `export.targets[].fromMart` exists in `capabilities.transformation.marts` (when transformation is configured), checks `target.destination` against `policies.allowedExportDestinations` if configured, and requires `capabilities.bi` / `capabilities.api` products to declare `consumes` or local `transformation.marts`.
 - **Cross-product `consumes` integrity:** Verifies consumed products and marts exist, rejects self-consumption, and detects circular `consumes` dependency graphs.
 - **Pluggable capability & mesh fitness rules (`dpf.policies`):** Evaluates built-in `CapabilityFitnessPolicyRule` (`requireMergePrimaryKey`, `allowCustomIngestion`, `enforceConsumerSeparation`) and `MeshFitnessPolicyRule` (`maxConsumesDepth`), plus any external `dpf.policies` plugins.
+- **Tiered enforcement & expiring waivers:** `policies.enforcement` configures rule severity as `warn`, `ratchet`, or `error`. Time-boxed `waivers` (platform-wide in `platform.yaml` or scoped in `data-product.yaml`) suppress specific rules with a mandatory `reason` and ISO `expires` date until expiration.
 
 ---
 
@@ -363,6 +384,8 @@ The synthesized `.github/workflows/dpf-check.yml` workflow ties governance and t
 - **`check`**: Runs `uv sync --frozen`, `uv run dpf check`, `uv run dpf affected --json` (exporting the matrix JSON), `uv run ruff check .`, and `uv run pytest -v` (if `tests/` exists).
 - **`test-affected`**: Fans out a matrix job over the affected products returned by `dpf affected --json` and runs `uv run dpf dev "<product>"` on each.
 
+Per-product production workflows (`.github/workflows/product-<domain>-<name>.yml`) run only on `schedule`, `workflow_dispatch`, and `push` to `main` (never `pull_request`), scope execution to `environment: <prodEnvironment>`, install isolated product dependencies with `--extra prod`, hydrate secrets via the configured `secretProvider` / `DPF_SECRET_HOOK`, and for scheduled SQLMesh products split `push`/`mode=plan` (`sqlmesh test` + `plan --no-prompts --auto-apply`) from `schedule`/`mode=run` (`sqlmesh run`).
+
 ---
 
 ## 10. CLI Output Modes & Exit Codes
@@ -397,3 +420,20 @@ To prevent future features and refactors from drifting back toward overlapping c
    - Every workspace command uses `@with_path_option`; every CLI option has `help=`; pipeline booleans use paired `--flag/--no-flag` forms (no `--skip-*` or `--sync-deps`).
    - Non-`table` output (`json`, `txt`) suppresses interactive prompts and emits structured errors via `emit_cli_error` (`{"ok": false, "error": ...}` or `ERROR\t...`) without raw tracebacks or Rich panels.
    - All JSON responses are object envelopes containing `"ok": bool` and `"product"` as the canonical single-product identifier key.
+
+---
+
+## 12. Modularity & Refactoring Direction
+
+Several core modules have grown large enough that continuing to add unrelated logic directly inside them hurts readability and reviewability:
+
+| Module | Role | Refactoring Policy |
+| :--- | :--- | :--- |
+| `src/dpf/cli/product.py` | `dpf product` command group (~1.6k LOC) | **Soft freeze** — extract cohesive submodules when modifying |
+| `src/dpf/ux.py` | Rich rendering, prompts, output envelopes (~1.4k LOC) | **Soft freeze** — extract cohesive submodules when modifying |
+| `src/dpf/lifecycle.py` | Product/workspace mutation logic (~1.2k LOC) | **Soft freeze** — extract cohesive submodules when modifying |
+| `src/dpf/runner.py` | Local `dpf dev`, schema capture, eject (~870 LOC) | Keep new helpers focused and cohesive |
+| `src/dpf/diagnostics.py` | `dpf status` and `dpf doctor` (~850 LOC) | Keep new helpers focused and cohesive |
+| `src/dpf/policy.py` | Workspace validation, tiers, waivers (~820 LOC) | Keep new rules pluggable or in focused helpers |
+
+Under the **Soft Freeze + Opportunistic Extraction** rule, contributors and agents should not add new feature domains directly to `cli/product.py`, `ux.py`, or `lifecycle.py`. Extract cohesive submodules opportunistically when touching them while preserving lazy CLI imports (`tests/test_lazy_imports.py`) and locked CLI contracts (`tests/test_cli_design_invariants.py`).

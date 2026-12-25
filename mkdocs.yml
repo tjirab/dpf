@@ -64,6 +64,7 @@ plugins:
 
 nav:
   - Home: index.md
+  - Product Vision & Roadmap: product.md
   - Quickstart: quickstart.md
   - Workflows & Ownership: workflows.md
   - Capabilities & Providers:
