@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.7.0](https://github.com/tjirab/dpf/compare/v0.6.0...v0.7.0) (2026-12-25)
+
+
+### Features
+
+* **ci:** support prod execution in synthesized product workflows ([#88](https://github.com/tjirab/dpf/issues/88)) ([cd7772f](https://github.com/tjirab/dpf/commit/cd7772f8f83d228e0ce3cda0cc933015fdfced29))
+* **prod:** Databricks support, secret-provider hooks, streaming exports, and contract exporters ([#80](https://github.com/tjirab/dpf/issues/80)) ([c558e60](https://github.com/tjirab/dpf/commit/c558e6090c2f0719d20199c897f8e946310df6f8))
+* **sqlmesh:** add prod state_connection and workspace prod dependency group ([#94](https://github.com/tjirab/dpf/issues/94)) ([067e105](https://github.com/tjirab/dpf/commit/067e105517ffd1b1b13b336fd342018a9ab5ba11))
+
+
+### Bug Fixes
+
+* **plugins:** ensure external entry_point plugins deterministically override built-ins ([#86](https://github.com/tjirab/dpf/issues/86)) ([69b9686](https://github.com/tjirab/dpf/commit/69b968691122242693476de48576a97318e2f3b0))
+
+
+### Documentation
+
+* add product direction, security policy, and refresh architecture and agent guides ([#100](https://github.com/tjirab/dpf/issues/100)) ([0ce3515](https://github.com/tjirab/dpf/commit/0ce3515b26d9e29d7fe61dd837c9b062cc3393b9))
+
 ## [0.6.0](https://github.com/tjirab/dpf/compare/v0.5.0...v0.6.0) (2026-12-17)
 
 
