@@ -106,5 +106,8 @@ datahub = "my_dpf_plugin:DataHubCatalogProvider"
 ## Documentation
 
 - **[Read the Docs (dpf.readthedocs.io)](https://dpf.readthedocs.io/)** — Full documentation, provider guides, CLI reference, and API docs.
+- [docs/product.md](docs/product.md) — Product vision, core pillars, explicit non-goals, current capabilities matrix, and sequenced roadmap to `v1.0`.
 - [docs/workflows.md](docs/workflows.md) — Plain-language IR overview, `[MANAGED]` vs `[SCAFFOLD]` ownership matrix, end-to-end capability glue flow, and Platform / Domain Engineer workflows.
-- [docs/architecture.md](docs/architecture.md) — Compiler architecture, manifest schemas, two-pass IR engine, drift detection, CI integration, and locked design decisions.
+- [docs/architecture.md](docs/architecture.md) — Compiler architecture, manifest schemas, two-pass IR engine, drift detection, CI integration, locked design decisions, and modularity direction.
+- [SECURITY.md](SECURITY.md) — Threat model, security baseline, mandatory invariants, hardening backlog, and vulnerability reporting.
+- [AGENTS.md](AGENTS.md) — Contributor and AI coding agent playbook, anti-drift policy, testing guidelines, and security self-check.
