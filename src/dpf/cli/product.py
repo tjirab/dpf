@@ -321,7 +321,10 @@ def product_add(
         *existing_products,
         LoadedProduct(manifest=candidate, path=product_rel),
     ]
-    errors = blocking_violations(validate_workspace(platform, candidate_products, root=root))
+    try:
+        errors = blocking_violations(validate_workspace(platform, candidate_products, root=root))
+    except ValueError as exc:
+        emit_cli_error(str(exc), output_format, exit_code=EXIT_RUNTIME_ERROR)
     if errors:
         emit_cli_error(
             "Policy validation failed",
@@ -540,7 +543,12 @@ def product_adopt(
         existing_products = discover_products(root, products_dir=platform.defaults.products_dir)
         filtered_existing = [p for p in existing_products if p.path != rel_path]
         candidate_products = [*filtered_existing, LoadedProduct(manifest=candidate, path=rel_path)]
-        errors = blocking_violations(validate_workspace(platform, candidate_products, root=root))
+        try:
+            errors = blocking_violations(
+                validate_workspace(platform, candidate_products, root=root)
+            )
+        except ValueError as exc:
+            emit_cli_error(str(exc), output_format, exit_code=EXIT_RUNTIME_ERROR)
         if errors:
             _handle_lifecycle_error(
                 LifecycleError(
